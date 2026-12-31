@@ -2391,3 +2391,23 @@ button, input, select {
   gap: 1px;
   min-width: 0;
 }
+
+.lib-meta-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lib-meta-editor input {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #f8fafc;
+  outline: none;
+}
+
+.lib-meta-editor input:focus {
+  border-color: var(--accent);
+}

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "description": "Extensible offline fallback rules for accent and topic tag inference when no LLM is configured.",
+  "defaultAccent": "US / International English",
+  "defaultTag": "Podcast & Talk",
+  "accentRules": [
+    {
+      "label": "Indian English",
+      "keywords": ["india", "indian", "bengaluru", "bangalore", "hyderabad", "mumbai", "delhi", "iit", "gaurav sen", "arpit bhayani", "striver", "take u forward", "kunal kushwaha"]
+    },
+    {
+      "label": "British English",
+      "keywords": ["bbc", "british", "london", "oxford", "cambridge", "uk ", "england", "computerphile", "veritasium uk", "economist"]
+    },
+    {
+      "label": "Australian English",
+      "keywords": ["australia", "australian", "sydney", "melbourne"]
+    },
+    {
+      "label": "EU / International English",
+      "keywords": ["dhh", "david heinemeier hansson", "denmark", "danish", "europe", "german", "french", "swedish", "dutch", "nordic"]
+    },
+    {
+      "label": "US English",
+      "keywords": ["silicon valley", "san francisco", "stanford", "mit ", "y combinator", "lex fridman", "huberman", "ted", "new york", "usa", "american"]
+    }
+  ],
+  "topicRules": [
+    { "tag": "AI & LLMs", "keywords": ["ai", "llm", "agent", "agentic", "claude", "gpt", "openai", "anthropic", "deep learning", "machine learning", "neural", "prompt", "vibe coding", "transformer"] },
+    { "tag": "Software Engineering", "keywords": ["programming", "coding", "software", "developer", "engineering", "rails", "ruby", "python", "rust", "typescript", "javascript", "compiler", "open source", "refactor"] },
+    { "tag": "System Design", "keywords": ["system design", "distributed", "architecture", "scalability", "scalable", "load balancing", "sharding", "microservice", "high availability", "consensus"] },
+    { "tag": "Databases & Storage", "keywords": ["postgres", "postgresql", "mysql", "database", "sql", "nosql", "redis", "cache", "index", "mvcc", "storage engine"] },
+    { "tag": "Linux & Cloud", "keywords": ["linux", "kubernetes", "k8s", "docker", "aws", "cloud", "devops", "ci/cd", "container", "infrastructure", "omarchy", "kernel"] },
+    { "tag": "Frontend & UI", "keywords": ["react", "vue", "frontend", "css", "browser", "design system", "ux", "ui design", "web performance"] },
+    { "tag": "Product & Startups", "keywords": ["startup", "founder", "product", "y combinator", "venture", "business", "strategy", "growth", "saas", "entrepreneur"] },
+    { "tag": "Finance & Economics", "keywords": ["finance", "economics", "economy", "investing", "market", "macro", "stock", "monetary", "banking"] },
+    { "tag": "Science & Physics", "keywords": ["physics", "biology", "neuroscience", "science", "quantum", "space", "chemistry", "research", "math", "mathematics"] },
+    { "tag": "Career & Communication", "keywords": ["leadership", "management", "career", "communication", "productivity", "habits", "psychology", "teamwork"] },
+    { "tag": "History & Society", "keywords": ["history", "politics", "philosophy", "geopolitics", "culture", "society", "documentary"] }
+  ]
+}

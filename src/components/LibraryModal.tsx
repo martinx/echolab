@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Film,
   Loader2,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -27,10 +29,19 @@ interface Props {
   onAutoImportedVideo: (meta: VideoMeta, dataset: VideoDataset) => void
   onImportCustomVideo: (meta: VideoMeta, dataset: VideoDataset) => void
   onDeleteCustomVideo: (videoId: string) => void
+  onUpdateVideoMeta: (
+    videoId: string,
+    patch: { title: string; speakers: string; accent: string; tags: string[] }
+  ) => Promise<void> | void
 }
 
-const ACCENT_FILTERS = ['全部', 'US', 'Indian', 'UK / Other'] as const
-const ACCENT_OPTIONS = ['US Tech (Silicon Valley)', 'Indian Tech (IN)', 'UK / International']
+const ACCENT_SUGGESTIONS = [
+  'US English',
+  'British English',
+  'Indian English',
+  'Australian English',
+  'EU / International English',
+]
 
 export function LibraryModal({
   open,
@@ -43,12 +54,20 @@ export function LibraryModal({
   onAutoImportedVideo,
   onImportCustomVideo,
   onDeleteCustomVideo,
+  onUpdateVideoMeta,
 }: Props) {
   const [mode, setMode] = useState<'browse' | 'import'>('browse')
   const [query, setQuery] = useState('')
-  const [accentFilter, setAccentFilter] = useState<(typeof ACCENT_FILTERS)[number]>('全部')
+  const [accentFilter, setAccentFilter] = useState<string>('全部')
   const [tagFilter, setTagFilter] = useState<string>('全部')
   const [cursor, setCursor] = useState(0)
+
+  // Inline video metadata editor
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editTitle, setEditTitle] = useState('')
+  const [editSpeakers, setEditSpeakers] = useState('')
+  const [editAccent, setEditAccent] = useState('')
+  const [editTags, setEditTags] = useState('')
 
   // One-input automatic import
   const [urlInput, setUrlInput] = useState('')
@@ -60,8 +79,8 @@ export function LibraryModal({
   const [showManual, setShowManual] = useState(false)
   const [titleInput, setTitleInput] = useState('')
   const [speakersInput, setSpeakersInput] = useState('')
-  const [accentInput, setAccentInput] = useState(ACCENT_OPTIONS[1])
-  const [tagsInput, setTagsInput] = useState('System Design, Backend')
+  const [accentInput, setAccentInput] = useState('US English')
+  const [tagsInput, setTagsInput] = useState('')
   const [subInput, setSubInput] = useState('')
 
   const searchRef = useRef<HTMLInputElement | null>(null)
@@ -76,23 +95,33 @@ export function LibraryModal({
     }
   }, [open, mode])
 
+  const allAccents = useMemo(() => {
+    const s = new Set<string>()
+    videos.forEach((v) => {
+      const a = (v.accent || '').trim()
+      if (a) s.add(a)
+    })
+    return ['全部', ...Array.from(s)]
+  }, [videos])
+
   const allTags = useMemo(() => {
     const s = new Set<string>()
     videos.forEach((v) => v.tags.forEach((t) => s.add(t)))
     return ['全部', ...Array.from(s)]
   }, [videos])
 
+  const accentSuggestions = useMemo(() => {
+    const s = new Set<string>(ACCENT_SUGGESTIONS)
+    videos.forEach((v) => {
+      if (v.accent?.trim()) s.add(v.accent.trim())
+    })
+    return Array.from(s)
+  }, [videos])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return videos.filter((v) => {
-      if (accentFilter === 'US' && !v.accent.toLowerCase().includes('us')) return false
-      if (accentFilter === 'Indian' && !v.accent.toLowerCase().includes('indian')) return false
-      if (
-        accentFilter === 'UK / Other' &&
-        (v.accent.toLowerCase().includes('us') || v.accent.toLowerCase().includes('indian'))
-      ) {
-        return false
-      }
+      if (accentFilter !== '全部' && v.accent !== accentFilter) return false
       if (tagFilter !== '全部' && !v.tags.includes(tagFilter)) return false
       if (!q) return true
       return (
@@ -110,7 +139,7 @@ export function LibraryModal({
       if (e.key === 'Escape') {
         e.preventDefault()
         onClose()
-      } else if (mode === 'browse' && filtered.length > 0) {
+      } else if (mode === 'browse' && !editingId && filtered.length > 0) {
         if (e.key === 'ArrowDown') {
           e.preventDefault()
           setCursor((c) => (c + 1) % filtered.length)
@@ -129,7 +158,7 @@ export function LibraryModal({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, mode, filtered, cursor, onClose, onSelectVideo])
+  }, [open, mode, editingId, filtered, cursor, onClose, onSelectVideo])
 
   if (!open) return null
 
@@ -167,6 +196,13 @@ export function LibraryModal({
           cookies: settings.importCookiesBrowser,
           cookiesFile: settings.importCookiesFile,
           sliceSec: settings.targetSliceSeconds,
+          ...(settings.aiEnabled
+            ? {
+                aiBaseUrl: settings.aiBaseUrl,
+                aiModel: settings.aiModel,
+                aiApiKey: settings.aiApiKey,
+              }
+            : {}),
         }),
       })
       const data = await res.json()
@@ -278,7 +314,7 @@ export function LibraryModal({
             <div className="lib-filters">
               <div className="filter-group">
                 <span className="filter-label">口音：</span>
-                {ACCENT_FILTERS.map((a) => (
+                {allAccents.map((a) => (
                   <button
                     key={a}
                     className={accentFilter === a ? 'pill active' : 'pill'}
@@ -290,7 +326,7 @@ export function LibraryModal({
               </div>
               <div className="filter-group">
                 <span className="filter-label">主题：</span>
-                {allTags.slice(0, 8).map((t) => (
+                {allTags.slice(0, 10).map((t) => (
                   <button
                     key={t}
                     className={tagFilter === t ? 'pill active' : 'pill'}
@@ -313,11 +349,13 @@ export function LibraryModal({
                   const pct = v.sliceCount > 0 ? Math.round((done / v.sliceCount) * 100) : 0
                   const isActive = v.id === activeVideoId
                   const isFocused = idx === cursor
+                  const isEditing = editingId === v.id
                   return (
                     <div
                       key={v.id}
                       className={`lib-card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
                       onClick={() => {
+                        if (isEditing) return
                         onSelectVideo(v.id)
                         onClose()
                       }}
@@ -330,48 +368,130 @@ export function LibraryModal({
                         loading="lazy"
                       />
                       <div className="lib-info">
-                        <div className="lib-card-top">
-                          <span className="lib-title">{v.title}</span>
-                          {v.isCustom && (
-                            <button
-                              className="icon-btn"
-                              title="移除本地导入视频"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onDeleteCustomVideo(v.id)
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                        <div className="lib-meta">
-                          <span>{v.speakers}</span> · <span>{v.accent}</span> ·{' '}
-                          <span>{v.durationTs}</span>
-                        </div>
-                        <div className="lib-tags">
-                          {v.tags.map((t) => (
-                            <span key={t} className="tag-mini cat-tech">
-                              {t}
-                            </span>
-                          ))}
-                          <span className="tag-mini cat-idiom">习语 {v.expressionCount}</span>
-                        </div>
-                        <div className="lib-progress-row">
-                          <div className="progress-track">
-                            <div className="progress-fill" style={{ width: `${pct}%` }} />
+                        {isEditing ? (
+                          <div className="lib-meta-editor" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              placeholder="视频标题"
+                              value={editTitle}
+                              onChange={(e) => setEditTitle(e.target.value)}
+                            />
+                            <div className="split-inputs">
+                              <input
+                                placeholder="演讲者"
+                                value={editSpeakers}
+                                onChange={(e) => setEditSpeakers(e.target.value)}
+                              />
+                              <input
+                                list="accent-suggestions"
+                                placeholder="口音（自由输入）"
+                                value={editAccent}
+                                onChange={(e) => setEditAccent(e.target.value)}
+                              />
+                            </div>
+                            <div className="save-row">
+                              <input
+                                style={{ flex: 1 }}
+                                placeholder="主题标签（逗号分隔）"
+                                value={editTags}
+                                onChange={(e) => setEditTags(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={async () => {
+                                  const nextTags = editTags
+                                    .split(/[,，]/)
+                                    .map((t) => t.trim())
+                                    .filter(Boolean)
+                                  await onUpdateVideoMeta(v.id, {
+                                    title: editTitle.trim() || v.title,
+                                    speakers: editSpeakers.trim() || v.speakers,
+                                    accent: editAccent.trim() || v.accent,
+                                    tags: nextTags.length ? nextTags : v.tags,
+                                  })
+                                  setEditingId(null)
+                                }}
+                              >
+                                <Check size={13} /> 保存
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost"
+                                onClick={() => setEditingId(null)}
+                              >
+                                取消
+                              </button>
+                            </div>
                           </div>
-                          <span className="progress-label">
-                            {isActive && <CheckCircle2 size={12} className="icon-done" />} {done}/
-                            {v.sliceCount} 切片 ({pct}%)
-                          </span>
-                        </div>
+                        ) : (
+                          <>
+                            <div className="lib-card-top">
+                              <span className="lib-title">{v.title}</span>
+                              <div className="wb-card-actions">
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title="编辑视频标题、演讲者、口音或主题标签"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setEditingId(v.id)
+                                    setEditTitle(v.title)
+                                    setEditSpeakers(v.speakers)
+                                    setEditAccent(v.accent)
+                                    setEditTags(v.tags.join(', '))
+                                  }}
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                                {v.isCustom && (
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    title="移除本地导入视频"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onDeleteCustomVideo(v.id)
+                                    }}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="lib-meta">
+                              <span>{v.speakers}</span> · <span>{v.accent}</span> ·{' '}
+                              <span>{v.durationTs}</span>
+                            </div>
+                            <div className="lib-tags">
+                              {v.tags.map((t) => (
+                                <span key={t} className="tag-mini cat-tech">
+                                  {t}
+                                </span>
+                              ))}
+                              <span className="tag-mini cat-idiom">习语 {v.expressionCount}</span>
+                            </div>
+                            <div className="lib-progress-row">
+                              <div className="progress-track">
+                                <div className="progress-fill" style={{ width: `${pct}%` }} />
+                              </div>
+                              <span className="progress-label">
+                                {isActive && <CheckCircle2 size={12} className="icon-done" />} {done}/
+                                {v.sliceCount} 切分 ({pct}%)
+                              </span>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   )
                 })
               )}
             </div>
+            <datalist id="accent-suggestions">
+              {accentSuggestions.map((a) => (
+                <option key={a} value={a} />
+              ))}
+            </datalist>
           </div>
         ) : (
           <div className="modal-body import-form">
@@ -439,19 +559,23 @@ export function LibraryModal({
                     />
                   </label>
                   <label className="field">
-                    <span>口音分类</span>
-                    <select value={accentInput} onChange={(e) => setAccentInput(e.target.value)}>
-                      {ACCENT_OPTIONS.map((o) => (
-                        <option key={o} value={o}>
-                          {o}
-                        </option>
+                    <span>口音分类（自由输入或选择）</span>
+                    <input
+                      list="accent-suggestions-manual"
+                      placeholder="如：US English / British English / Indian English"
+                      value={accentInput}
+                      onChange={(e) => setAccentInput(e.target.value)}
+                    />
+                    <datalist id="accent-suggestions-manual">
+                      {accentSuggestions.map((o) => (
+                        <option key={o} value={o} />
                       ))}
-                    </select>
+                    </datalist>
                   </label>
                   <label className="field">
                     <span>演讲者</span>
                     <input
-                      placeholder="如：Gaurav Sen"
+                      placeholder="如：Host, Guest"
                       value={speakersInput}
                       onChange={(e) => setSpeakersInput(e.target.value)}
                     />
@@ -459,6 +583,7 @@ export function LibraryModal({
                   <label className="field">
                     <span>主题标签（逗号分隔）</span>
                     <input
+                      placeholder="如：Podcast, Engineering, Product"
                       value={tagsInput}
                       onChange={(e) => setTagsInput(e.target.value)}
                     />

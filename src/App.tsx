@@ -873,6 +873,42 @@ export function App() {
     }
   }
 
+  async function handleUpdateVideoMeta(
+    videoId: string,
+    patch: { title: string; speakers: string; accent: string; tags: string[] }
+  ) {
+    const isCustom = customVideos.some((v) => v.id === videoId)
+    if (isCustom) {
+      const ds = loadCustomVideoDataset(videoId)
+      const meta = customVideos.find((v) => v.id === videoId)
+      if (meta && ds) {
+        const nextMeta = { ...meta, ...patch }
+        const nextDs = { ...ds, title: patch.title, speakers: patch.speakers, accent: patch.accent }
+        setCustomVideos(saveCustomVideo(nextMeta, nextDs))
+        if (activeVideoId === videoId) setDataset(nextDs)
+      }
+      return
+    }
+
+    try {
+      await fetch('/api/videos/update-meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: videoId, ...patch }),
+      })
+    } catch {
+      // ignore
+    }
+    setBuiltinVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, ...patch } : v)))
+    if (activeVideoId === videoId) {
+      setDataset((prev) =>
+        prev
+          ? { ...prev, title: patch.title, speakers: patch.speakers, accent: patch.accent }
+          : prev
+      )
+    }
+  }
+
   function handleRestoreBackup(payload: {
     settings?: AppSettings
     wordGroups?: CustomWordGroup[]
@@ -1056,7 +1092,7 @@ export function App() {
                 <div className="search-box">
                   <Search size={14} />
                   <input
-                    placeholder="按章节或时间过滤（如 Claude / 18:）"
+                    placeholder="按章节或时间过滤（如 Intro / 18:）"
                     value={sliceSearch}
                     onChange={(e) => setSliceSearch(e.target.value)}
                   />
@@ -1597,6 +1633,7 @@ export function App() {
         onAutoImportedVideo={handleAutoImportedVideo}
         onImportCustomVideo={handleImportCustomVideo}
         onDeleteCustomVideo={handleDeleteCustomVideo}
+        onUpdateVideoMeta={handleUpdateVideoMeta}
       />
 
       {/* Context Flashcard Review Modal */}

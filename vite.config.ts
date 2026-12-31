@@ -139,6 +139,9 @@ function localApiPlugin(): Plugin {
             cookies?: string
             cookiesFile?: string
             sliceSec?: number
+            aiBaseUrl?: string
+            aiModel?: string
+            aiApiKey?: string
           }
           const urlOrId = (payload.urlOrId || '').trim()
           if (!urlOrId) {
@@ -152,6 +155,9 @@ function localApiPlugin(): Plugin {
           if (payload.cookies) args.push('--cookies', payload.cookies)
           if (payload.cookiesFile) args.push('--cookies-file', payload.cookiesFile)
           if (payload.sliceSec) args.push('--slice-sec', String(payload.sliceSec))
+          if (payload.aiBaseUrl) args.push('--ai-base-url', payload.aiBaseUrl)
+          if (payload.aiModel) args.push('--ai-model', payload.aiModel)
+          if (payload.aiApiKey) args.push('--ai-api-key', payload.aiApiKey)
 
           const extraPaths = [
             `${process.env.HOME || ''}/.local/bin`,
@@ -519,6 +525,71 @@ function localApiPlugin(): Plugin {
             })
           }
         })
+      })
+
+      // 5. Update video metadata (title / speakers / accent / tags) in local public/data
+      server.middlewares.use('/api/videos/update-meta', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        try {
+          const payload = (await readJsonBody(req)) as {
+            id?: string
+            title?: string
+            speakers?: string
+            accent?: string
+            tags?: string[]
+          }
+          const id = String(payload.id || '').trim()
+          if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+            sendJson(res, 400, { ok: false, error: '无效的视频 ID' })
+            return
+          }
+          const dataDir = path.resolve(process.cwd(), 'public/data')
+          const catPath = path.join(dataDir, 'videos.json')
+          const dsPath = path.join(dataDir, `${id}.json`)
+
+          const cleanTitle = String(payload.title || '').trim()
+          const cleanSpeakers = String(payload.speakers || '').trim()
+          const cleanAccent = String(payload.accent || '').trim()
+          const cleanTags = Array.isArray(payload.tags)
+            ? payload.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
+            : []
+
+          let updatedMeta: Record<string, unknown> | null = null
+          if (fs.existsSync(catPath)) {
+            const cat = JSON.parse(fs.readFileSync(catPath, 'utf-8')) as {
+              videos?: Array<Record<string, unknown>>
+            }
+            if (Array.isArray(cat.videos)) {
+              cat.videos = cat.videos.map((v) => {
+                if (v.id !== id) return v
+                updatedMeta = {
+                  ...v,
+                  title: cleanTitle || v.title,
+                  speakers: cleanSpeakers || v.speakers,
+                  accent: cleanAccent || v.accent,
+                  tags: cleanTags.length ? cleanTags : v.tags,
+                }
+                return updatedMeta
+              })
+              fs.writeFileSync(catPath, JSON.stringify(cat, null, 2), 'utf-8')
+            }
+          }
+
+          if (fs.existsSync(dsPath)) {
+            const ds = JSON.parse(fs.readFileSync(dsPath, 'utf-8')) as Record<string, unknown>
+            if (cleanTitle) ds.title = cleanTitle
+            if (cleanSpeakers) ds.speakers = cleanSpeakers
+            if (cleanAccent) ds.accent = cleanAccent
+            fs.writeFileSync(dsPath, JSON.stringify(ds, null, 2), 'utf-8')
+          }
+
+          sendJson(res, 200, { ok: true, meta: updatedMeta })
+        } catch (e) {
+          sendJson(res, 500, { ok: false, error: String(e) })
+        }
       })
 
       server.middlewares.use('/api/lexicon', (req, res, next) => {

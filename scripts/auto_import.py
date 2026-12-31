@@ -54,34 +54,141 @@ def extract_video_id(raw: str) -> str:
     raise ValueError(f"无法识别有效的 YouTube 视频链接或 ID: {raw}")
 
 
+def load_metadata_rules() -> dict:
+    rules_path = os.path.join(STUDIO_DIR, "lexicon", "metadata-rules.json")
+    try:
+        with open(rules_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {
+            "defaultAccent": "US / International English",
+            "defaultTag": "Podcast & Talk",
+            "accentRules": [],
+            "topicRules": [],
+        }
+
+
 def infer_accent(title: str, channel: str, desc: str) -> str:
-    blob = f"{title} {channel} {desc}".lower()
-    indian_hints = [
-        "gaurav sen", "arpit bhayani", "take u forward", "striver", "kunal kushwaha",
-        "codehelp", "love babbar", "sanket singh", "keerti purswani", "sudocode",
-        "india", "bengaluru", "bangalore", "hyderabad", "iit",
-    ]
-    eu_uk_hints = ["dhh", "david heinemeier hansson", "bbc", "london", "cambridge", "oxford", "computerphile"]
-    if any(k in blob for k in indian_hints):
-        return "Indian Tech (IN)"
-    if any(k in blob for k in eu_uk_hints):
-        return "EU / US Tech"
-    return "US Tech"
+    rules = load_metadata_rules()
+    blob = f" {title} {channel} {desc} ".lower()
+    for rule in rules.get("accentRules", []):
+        kws = rule.get("keywords", [])
+        if any(str(k).lower() in blob for k in kws):
+            return str(rule.get("label") or rules.get("defaultAccent", "US / International English"))
+    return str(rules.get("defaultAccent", "US / International English"))
 
 
-def infer_tags(title: str, channel: str, raw_tags: list[str]) -> list[str]:
-    blob = f"{title} {channel} {' '.join(raw_tags)}".lower()
-    candidates = [
-        ("Ruby & Rails", ["rails", "ruby", "dhh", "37signals", "basecamp"]),
-        ("System Design", ["system design", "distributed", "architecture", "scalab", "load balanc", "sharding"]),
-        ("AI Agents", ["claude", "agent", "llm", "gpt", "ai", "anthropic", "openai", "prompt", "vibe coding"]),
-        ("Databases", ["postgres", "mysql", "database", "sql", "index", "mvcc", "redis", "cache"]),
-        ("Linux & DevOps", ["linux", "kubernetes", "k8s", "docker", "aws", "cloud", "ci/cd", "devops", "omarchy"]),
-        ("Backend", ["backend", "api", "microservice", "kafka", "rabbitmq", "queue", "grpc", "rust", "java", "erlang"]),
-        ("Frontend", ["react", "typescript", "javascript", "frontend", "css", "browser"]),
+def infer_tags(
+    title: str, channel: str, raw_tags: list[str], categories: list[str] | None = None
+) -> list[str]:
+    rules = load_metadata_rules()
+    blob = f"{title} {channel} {' '.join(raw_tags)} {' '.join(categories or [])}".lower()
+    matched: list[str] = []
+    for rule in rules.get("topicRules", []):
+        tag = str(rule.get("tag") or "").strip()
+        kws = rule.get("keywords", [])
+        if tag and any(str(k).lower() in blob for k in kws):
+            if tag not in matched:
+                matched.append(tag)
+        if len(matched) >= 4:
+            break
+
+    # Supplement from YouTube native categories / clean short raw_tags when rule matches are sparse
+    if len(matched) < 3:
+        for cat in (categories or []) + raw_tags:
+            cleaned = re.sub(r"\s+", " ", str(cat or "")).strip()
+            if 2 <= len(cleaned) <= 24 and cleaned.lower() not in {m.lower() for m in matched}:
+                if cleaned.lower() not in {"people & blogs", "entertainment", "howto & style"}:
+                    matched.append(cleaned)
+            if len(matched) >= 4:
+                break
+
+    if not matched:
+        matched = [str(rules.get("defaultTag", "Podcast & Talk"))]
+    return matched[:4]
+
+
+def infer_metadata_with_llm(
+    title: str,
+    speakers: str,
+    desc: str,
+    sample_sentences: list[str],
+    ai_base_url: str,
+    ai_model: str,
+    ai_api_key: str,
+) -> dict | None:
+    """Use configured local Ollama or OpenAI-compatible LLM to infer accurate speakers, accent, and topic tags."""
+    if not ai_base_url or not ai_model:
+        return None
+    base = ai_base_url.strip().rstrip("/")
+    is_ollama = bool(re.search(r"127\.0\.0\.1:11434|localhost:11434", base, re.I))
+    is_thinking = bool(re.search(r"qwen3|deepseek-r1|qwq", ai_model, re.I))
+
+    excerpt = " ".join(sample_sentences[:8])[:900]
+    prompt = (
+        f"Title: {title}\n"
+        f"Channel / Speaker hint: {speakers}\n"
+        f"Description: {desc[:300]}\n"
+        f"Transcript sample: {excerpt}\n\n"
+        "Return ONLY a JSON object with keys:\n"
+        '{\n'
+        '  "speakers": "clean comma-separated speaker names",\n'
+        '  "accent": "concise English accent label, e.g. US English, British English, Indian English, Australian English, EU / US English",\n'
+        '  "tags": ["3 to 4 concise topic tags in English (1-3 words each) covering the real domain of this video"]\n'
+        '}'
+    )
+    messages = [
+        {"role": "system", "content": "You classify audio/video transcripts accurately. Reply ONLY with valid JSON."},
+        {"role": "user", "content": prompt},
     ]
-    tags = [name for name, kws in candidates if any(k in blob for k in kws)]
-    return tags[:4] if tags else ["Tech Talk"]
+
+    try:
+        if is_ollama and is_thinking:
+            url = re.sub(r"/v1$", "", base, flags=re.I) + "/api/chat"
+            payload = {
+                "model": ai_model,
+                "messages": messages,
+                "stream": False,
+                "think": False,
+                "format": "json",
+                "options": {"temperature": 0.1},
+            }
+            headers = {"Content-Type": "application/json"}
+        else:
+            url = f"{base}/chat/completions"
+            payload = {
+                "model": ai_model,
+                "messages": messages,
+                "temperature": 0.1,
+                "stream": False,
+                "response_format": {"type": "json_object"},
+            }
+            headers = {"Content-Type": "application/json"}
+            if ai_api_key:
+                headers["Authorization"] = f"Bearer {ai_api_key.strip()}"
+
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            raw_json = json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+        if is_ollama and is_thinking:
+            content = (raw_json.get("message") or {}).get("content") or ""
+        else:
+            choices = raw_json.get("choices") or []
+            content = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
+
+        content = re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.I).strip()
+        m = re.search(r"\{[\s\S]*\}", content)
+        if not m:
+            return None
+        parsed = json.loads(m.group(0))
+        if not isinstance(parsed, dict):
+            return None
+        return parsed
+    except Exception:
+        return None
 
 
 def http_get(url: str, proxy: str | None, timeout: int = 15) -> str:
@@ -293,8 +400,10 @@ def run_ytdlp(
     url = f"https://www.youtube.com/watch?v={vid}"
     js_rt = detect_js_runtime()
 
+    ytdlp_bin = shutil.which("yt-dlp")
+    base_cmd = [ytdlp_bin] if ytdlp_bin else ["uvx", "yt-dlp"]
     cmd = [
-        "uvx", "yt-dlp",
+        *base_cmd,
         "--skip-download",
         "--write-info-json",
         "--write-sub",
@@ -343,9 +452,33 @@ def build_and_save(
     segments: list[dict],
     slice_sec: int,
     recommended_start_slice: int = 0,
+    categories: list[str] | None = None,
+    ai_base_url: str = "",
+    ai_model: str = "",
+    ai_api_key: str = "",
 ) -> tuple[dict, dict]:
-    accent = infer_accent(title, speakers, desc)
-    tags = infer_tags(title, speakers, raw_tags)
+    llm_meta = infer_metadata_with_llm(
+        title=title,
+        speakers=speakers,
+        desc=desc,
+        sample_sentences=[s.get("text", "") for s in segments[:8]],
+        ai_base_url=ai_base_url,
+        ai_model=ai_model,
+        ai_api_key=ai_api_key,
+    )
+
+    if llm_meta and isinstance(llm_meta.get("speakers"), str) and llm_meta["speakers"].strip():
+        speakers = llm_meta["speakers"].strip()
+    if llm_meta and isinstance(llm_meta.get("accent"), str) and llm_meta["accent"].strip():
+        accent = llm_meta["accent"].strip()
+    else:
+        accent = infer_accent(title, speakers, desc)
+
+    if llm_meta and isinstance(llm_meta.get("tags"), list):
+        llm_tags = [str(t).strip() for t in llm_meta["tags"] if str(t).strip()][:4]
+        tags = llm_tags if llm_tags else infer_tags(title, speakers, raw_tags, categories)
+    else:
+        tags = infer_tags(title, speakers, raw_tags, categories)
 
     expr_stats = collections.OrderedDict()
     compiled = [
@@ -461,6 +594,9 @@ def main():
     parser.add_argument("--cookies", default="none")
     parser.add_argument("--cookies-file", default="")
     parser.add_argument("--slice-sec", type=int, default=120)
+    parser.add_argument("--ai-base-url", default="")
+    parser.add_argument("--ai-model", default="")
+    parser.add_argument("--ai-api-key", default="")
     args = parser.parse_args()
 
     vid = extract_video_id(args.url_or_id)
@@ -509,6 +645,9 @@ def main():
                         segments=segments,
                         slice_sec=args.slice_sec,
                         recommended_start_slice=rec_slice,
+                        ai_base_url=args.ai_base_url,
+                        ai_model=args.ai_model,
+                        ai_api_key=args.ai_api_key,
                     )
                     # Point recommendedStartSlice to first non-Introduction slice
                     for idx, sl in enumerate(ds["slices"]):
@@ -563,9 +702,13 @@ def main():
             speakers=final_speaker,
             desc=info.get("description") or "",
             raw_tags=info.get("tags") or [],
+            categories=info.get("categories") or [],
             duration_override=int(info.get("duration") or 0),
             segments=segments,
             slice_sec=args.slice_sec,
+            ai_base_url=args.ai_base_url,
+            ai_model=args.ai_model,
+            ai_api_key=args.ai_api_key,
         )
         print(json.dumps({"ok": True, "source": "yt-dlp", "meta": meta, "dataset": ds}, ensure_ascii=False))
 
