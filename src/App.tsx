@@ -51,7 +51,7 @@ import {
 } from './utils/aiClient'
 import { lookupEnglishWord } from './utils/dictionary'
 import { upsertDiscoveredExpressions } from './utils/lexicon'
-import { findSegmentAtTime } from './utils/syncTime'
+import { findSegmentAtTime, shouldSyncSubtitleAtTime } from './utils/syncTime'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
 import {
   applySrsRating,
@@ -170,6 +170,7 @@ export function App() {
   const [currentTime, setCurrentTime] = useState<number>(0)
 
   const [inspected, setInspected] = useState<InspectedTerm | null>(null)
+  const [followInspector, setFollowInspector] = useState<boolean>(true)
   const [noteInput, setNoteInput] = useState('')
   const [savedToast, setSavedToast] = useState<string | null>(null)
 
@@ -260,38 +261,8 @@ export function App() {
           setActiveSliceId(sl.id)
           setActiveSegId(sl.segmentIds[0] ?? '')
         }
-        if (ds.expressions.length > 0) {
-          const first = ds.expressions[0]
-          setInspected({
-            term: first.term,
-            category: first.category,
-            zh: first.zh,
-            en: first.en,
-            phonetic: '',
-            audioUrl: '',
-            occurrences: first.occurrences,
-            lookupLoading: settings.autoDictionaryLookup,
-            dictionary: null,
-          })
-          setNoteInput(first.zh)
-          if (settings.autoDictionaryLookup) {
-            lookupEnglishWord(first.term).then((res) => {
-              setInspected((prev) =>
-                prev && prev.term.toLowerCase() === first.term.toLowerCase()
-                  ? {
-                      ...prev,
-                      phonetic: res?.phonetic || prev.phonetic,
-                      audioUrl: res?.audioUrl || prev.audioUrl,
-                      dictionary: res,
-                      lookupLoading: false,
-                    }
-                  : prev
-              )
-            })
-          }
-        } else {
-          setInspected(null)
-        }
+        setFollowInspector(true)
+        setInspected(null)
         setLoading(false)
       })
       .catch(() => setLoading(false))
@@ -371,6 +342,49 @@ export function App() {
     })
     return list
   }, [sliceSegments, exprMap])
+
+  const activeSegmentExpressions = useMemo(() => {
+    if (!activeSegment) return []
+    const seen = new Set<string>()
+    const list: ExpressionItem[] = []
+    activeSegment.expressions.forEach((t) => {
+      const key = t.toLowerCase()
+      if (!seen.has(key)) {
+        seen.add(key)
+        const item = exprMap.get(key)
+        if (item) list.push(item)
+      }
+    })
+    // Also surface any AI-mined slice idioms that appear inside this active sentence
+    if (dataset && aiSliceIdioms.length > 0) {
+      const segTextLow = activeSegment.text.toLowerCase()
+      for (const aiEx of aiSliceIdioms) {
+        const key = aiEx.term.toLowerCase()
+        if (!seen.has(key) && segTextLow.includes(key)) {
+          seen.add(key)
+          const rx = new RegExp(`\\b${aiEx.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+          const occSegs = dataset.segments.filter((s) => rx.test(s.text)).slice(0, 30)
+          const base = occSegs.length ? occSegs : [activeSegment]
+          list.push({
+            term: aiEx.term,
+            category: aiEx.category,
+            zh: aiEx.zh,
+            en: aiEx.en,
+            count: base.length,
+            occurrences: base.map((s) => ({
+              segId: s.id,
+              ts: s.ts,
+              start: s.start,
+              speaker: s.speaker,
+              chapter: s.chapter,
+              text: s.text,
+            })),
+          })
+        }
+      }
+    }
+    return list
+  }, [activeSegment, exprMap, dataset, aiSliceIdioms])
 
   const sliceReferenceText = useMemo(
     () => sliceSegments.map((s) => `${s.speaker}: ${s.text}`).join('\n'),
@@ -585,7 +599,8 @@ export function App() {
   }, [])
 
   const inspectExpression = useCallback(
-    (expr: ExpressionItem) => {
+    (expr: ExpressionItem, opts: { pin?: boolean } = { pin: true }) => {
+      if (opts.pin !== false) setFollowInspector(false)
       const existing = wordbook.find((w) => w.term.toLowerCase() === expr.term.toLowerCase())
       setInspected({
         term: expr.term,
@@ -608,14 +623,30 @@ export function App() {
     [settings.autoDictionaryLookup, wordbook, triggerDictionaryLookup]
   )
 
+  // Mode 1: When Follow Mode is active, sync right inspector automatically with the current sentence!
+  useEffect(() => {
+    if (!followInspector || !activeSegment) return
+    if (activeSegmentExpressions.length > 0) {
+      const target = activeSegmentExpressions[0]
+      // Avoid redundant re-lookup if already inspecting the exact same term
+      if (inspected?.term.toLowerCase() !== target.term.toLowerCase()) {
+        inspectExpression(target, { pin: false })
+      }
+    } else {
+      // No idiom hit in this sentence -> switch cleanly to Mode 1 Sentence Spotlight!
+      setInspected(null)
+    }
+  }, [followInspector, activeSegment?.id, activeSegmentExpressions])
+
   /**
    * Inspect ANY word/phrase (from word chips, double-click, or drag-selection).
-   * When `autoAdd` is true, immediately adds it to the active wordbook group as well!
+   * Always pins the inspector so playback won't interrupt the learner's lookup.
    */
   const inspectAnyTerm = useCallback(
     (rawTerm: string, fallbackSeg: Segment | null, autoAdd = false) => {
       const cleaned = rawTerm.trim().replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
       if (!cleaned || cleaned.length < 2 || cleaned.length > 48 || !dataset) return
+      setFollowInspector(false)
 
       const curated = exprMap.get(cleaned.toLowerCase())
       const rx = new RegExp(`\\b${cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
@@ -750,23 +781,24 @@ export function App() {
     playerRef.current?.playRange(activeSlice.start, activeSlice.end, false, playbackRate)
   }, [activeSlice, playbackRate])
 
-  // Follow YouTube playback time & manual scrubber drags -> highlight + auto-scroll active subtitle
+  // Follow YouTube playback time & manual scrubber drags across ALL speeds (0.5x–1.5x)
   const handlePlayerTimeUpdate = useCallback(
-    (sec: number) => {
+    (sec: number, playingNow: boolean) => {
       setCurrentTime(sec)
       if (!dataset || !dataset.segments.length) return
-      if (Date.now() < seekGuardUntilRef.current) return
 
       const prev = lastPlayerTimeRef.current
-      if (prev < 0) {
-        lastPlayerTimeRef.current = sec
-        return
-      }
-      const delta = Math.abs(sec - prev)
-      // Sync when actively playing, OR when the user manually scrubbed YouTube's timeline
-      if (delta < 0.12) return
       lastPlayerTimeRef.current = sec
-      if (!isPlaying && delta < 0.8) return
+      if (prev < 0) return
+
+      const ok = shouldSyncSubtitleAtTime({
+        sec,
+        prevSec: prev,
+        isPlaying: playingNow,
+        nowMs: Date.now(),
+        seekGuardUntilMs: seekGuardUntilRef.current,
+      })
+      if (!ok) return
 
       const matched = findSegmentAtTime(dataset.segments, sec)
       if (!matched) return
@@ -779,7 +811,7 @@ export function App() {
         }
       }
     },
-    [dataset, isPlaying, activeSegId, effectiveSlices, activeSlice?.id]
+    [dataset, activeSegId, effectiveSlices, activeSlice?.id]
   )
 
   // Keep the highlighted subtitle scrolled comfortably into view when following playback
@@ -1162,6 +1194,8 @@ export function App() {
                           setActiveSliceId(sl.id)
                           if (sl.segmentIds[0]) setActiveSegId(sl.segmentIds[0])
                           setRevealedSegIds({})
+                          seekGuardUntilRef.current = Date.now() + 1800
+                          playerRef.current?.seekTo(sl.start, false)
                         }}
                       >
                         <div className="slice-top">
@@ -1643,6 +1677,9 @@ export function App() {
 
             <InspectorPanel
               inspected={inspected}
+              followMode={followInspector}
+              activeSegmentExpressions={activeSegmentExpressions}
+              wordbookTermSet={wordbookTermSet}
               settings={settings}
               videoId={dataset.id}
               videoTitle={dataset.title}
@@ -1660,6 +1697,7 @@ export function App() {
               noteInput={noteInput}
               saveGroup={saveGroup}
               savedToast={savedToast}
+              onToggleFollowMode={() => setFollowInspector((v) => !v)}
               onChangeNote={setNoteInput}
               onChangeSaveGroup={setSaveGroup}
               onAddGroup={(label) => handleAddWordGroup(label)}
@@ -1670,7 +1708,7 @@ export function App() {
               }}
               onJumpToSegment={(segId) => jumpToSegmentById(segId)}
               onInspectTerm={(term) => inspectAnyTerm(term, activeSegment, false)}
-              onInspectExpression={inspectExpression}
+              onInspectExpression={(ex) => inspectExpression(ex, { pin: true })}
               onRetryLookup={triggerDictionaryLookup}
               onOpenSettings={() => setSettingsOpen(true)}
             />

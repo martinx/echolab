@@ -2411,3 +2411,86 @@ button, input, select {
 .lib-meta-editor input:focus {
   border-color: var(--accent);
 }
+
+/* Mode 1 Follow / Pin Inspector & Sentence Spotlight */
+.inspector-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.follow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.14s;
+}
+
+.follow-pill.following {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+
+.follow-pill.pinned {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fbbf24;
+}
+
+.follow-pill:hover {
+  filter: brightness(1.12);
+}
+
+.seg-hit-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: #0f172a;
+  border: 1px solid var(--border);
+}
+
+.seg-hit-pill {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: #cbd5e1;
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.seg-hit-pill.active,
+.seg-hit-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.spotlight-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spotlight-sentence {
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #f1f5f9;
+}

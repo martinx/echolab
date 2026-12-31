@@ -1,6 +1,7 @@
 import type {
   AiDiscoveredExpression,
   AiRetellFeedback,
+  AiSentenceAnalysis,
   AiTermAnalysis,
   AppSettings,
   ExpressionCategory,
@@ -8,6 +9,7 @@ import type {
 
 const AI_TERM_CACHE_KEY = 'echolab_ai_term_cache_v1'
 const AI_SLICE_CACHE_KEY = 'echolab_ai_slice_cache_v1'
+const AI_SENTENCE_CACHE_KEY = 'echolab_ai_sentence_cache_v1'
 
 export interface AiModelInfo {
   id: string
@@ -127,6 +129,26 @@ export function saveCachedSliceIdioms(
   const map = loadJsonMap<AiDiscoveredExpression[]>(AI_SLICE_CACHE_KEY)
   map[`${videoId}::${sliceId}`] = items
   saveJsonMap(AI_SLICE_CACHE_KEY, map, 120)
+}
+
+export function getCachedSentenceAnalysis(
+  videoId: string,
+  segId: string,
+  langMode: 'bilingual' | 'english' = 'bilingual'
+): AiSentenceAnalysis | null {
+  const map = loadJsonMap<AiSentenceAnalysis>(AI_SENTENCE_CACHE_KEY)
+  return map[`${videoId}::${segId}::${langMode}`] ?? null
+}
+
+export function saveCachedSentenceAnalysis(
+  videoId: string,
+  segId: string,
+  analysis: AiSentenceAnalysis,
+  langMode: 'bilingual' | 'english' = 'bilingual'
+): void {
+  const map = loadJsonMap<AiSentenceAnalysis>(AI_SENTENCE_CACHE_KEY)
+  map[`${videoId}::${segId}::${langMode}`] = analysis
+  saveJsonMap(AI_SENTENCE_CACHE_KEY, map, 160)
 }
 
 export async function fetchAvailableAiModels(params: {
@@ -446,4 +468,84 @@ Return 4 to 6 high-value items.`
     })
   }
   return out.slice(0, 8)
+}
+
+/**
+ * Full-sentence deep-dive for Mode 1 Sentence Spotlight (when the current sentence
+ * has no highlighted idiom or when the learner wants to unpack grammar + connected speech).
+ */
+export async function analyzeSentenceWithAi(params: {
+  settings: AppSettings
+  videoTitle: string
+  segId: string
+  sentence: string
+  surroundingContext?: string
+}): Promise<AiSentenceAnalysis> {
+  const englishOnly = params.settings.aiLanguageMode === 'english'
+
+  const systemPrompt = englishOnly
+    ? 'You are a native American English listening & speaking coach. Unpack the sentence in clear, simple everyday English ONLY (no Chinese). Reply ONLY with valid JSON.'
+    : 'You are a bilingual (Chinese + English) senior technical English listening coach. Help Chinese engineers unpack spoken sentences: natural translation, sentence backbone, connected-speech traps, and reusable spoken chunks. Reply ONLY with valid JSON.'
+
+  const userPrompt = englishOnly
+    ? `Video: ${params.videoTitle}
+Sentence: "${params.sentence}"
+${params.surroundingContext ? `Nearby context: "${params.surroundingContext}"` : ''}
+
+Return ONLY a JSON object with these keys (in simple English):
+{
+  "translationZh": "Natural, plain-English paraphrase of the whole sentence",
+  "structureBreakdown": "Sentence backbone and natural spoken pause chunks (use / to show thought groups)",
+  "listeningTraps": "Key connected-speech, weak forms, or fast-speech linking spots to listen for",
+  "keyChunks": [
+    { "chunk": "2-4 word reusable spoken chunk from the sentence", "meaning": "short plain-English gloss" }
+  ]
+}
+Provide 2-3 items in keyChunks.`
+    : `Video: ${params.videoTitle}
+Sentence: "${params.sentence}"
+${params.surroundingContext ? `Nearby context: "${params.surroundingContext}"` : ''}
+
+Return ONLY a JSON object with these keys:
+{
+  "translationZh": "整句话最自然地道的中文意译（不要生硬直译）",
+  "structureBreakdown": "用 / 划出意群断句，并一句话点明主干结构（30-70字）",
+  "listeningTraps": "母语者快速说这句话时最容易听糊的连读、弱读或吞音点（30-60字中文）",
+  "keyChunks": [
+    { "chunk": "句中最值得按语块背下来的 2-4 词表达", "meaning": "简短中文解释" }
+  ]
+}
+Provide 2-3 items in keyChunks.`
+
+  const { content, model } = await callLocalAiChat(
+    params.settings,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    { temperature: 0.25, jsonMode: true }
+  )
+
+  const parsed = extractJsonObject<Partial<AiSentenceAnalysis>>(content)
+  if (!parsed || !parsed.translationZh) {
+    throw new Error('整句精讲解析失败，请点击重试。')
+  }
+
+  return {
+    segId: params.segId,
+    translationZh: String(parsed.translationZh || '').trim(),
+    structureBreakdown: String(parsed.structureBreakdown || '').trim(),
+    listeningTraps: String(parsed.listeningTraps || '').trim(),
+    keyChunks: Array.isArray(parsed.keyChunks)
+      ? parsed.keyChunks
+          .filter((x) => x && x.chunk)
+          .slice(0, 4)
+          .map((x) => ({
+            chunk: String(x.chunk).trim(),
+            meaning: String(x.meaning || '').trim(),
+          }))
+      : [],
+    generatedAt: Date.now(),
+    model,
+  }
 }

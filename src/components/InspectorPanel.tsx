@@ -7,8 +7,10 @@ import {
   Check,
   ExternalLink,
   Languages,
+  Link2,
   ListVideo,
   Loader2,
+  Pin,
   Plus,
   RefreshCw,
   Sparkles,
@@ -17,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  AiSentenceAnalysis,
   AiTermAnalysis,
   AppSettings,
   CustomWordGroup,
@@ -28,8 +31,11 @@ import type {
   WordbookEntry,
 } from '../types'
 import {
+  analyzeSentenceWithAi,
   analyzeTermWithAi,
+  getCachedSentenceAnalysis,
   getCachedTermAnalysis,
+  saveCachedSentenceAnalysis,
   saveCachedTermAnalysis,
 } from '../utils/aiClient'
 import {
@@ -37,6 +43,7 @@ import {
   extractTranscriptCollocations,
   findRelatedIdiomsAndPhrases,
 } from '../utils/dictionary'
+import { extractSentenceKeyWords } from '../utils/syncTime'
 
 export interface InspectedTerm {
   term: string
@@ -65,6 +72,9 @@ const POS_ZH: Record<string, string> = {
 
 interface Props {
   inspected: InspectedTerm | null
+  followMode: boolean
+  activeSegmentExpressions: ExpressionItem[]
+  wordbookTermSet: Set<string>
   settings: AppSettings
   videoId: string
   videoTitle: string
@@ -77,6 +87,7 @@ interface Props {
   noteInput: string
   saveGroup: string
   savedToast: string | null
+  onToggleFollowMode: () => void
   onChangeNote: (val: string) => void
   onChangeSaveGroup: (groupId: string) => void
   onAddGroup: (label: string) => void
@@ -131,6 +142,9 @@ function highlightTermInSentence(text: string, term: string) {
 
 export function InspectorPanel({
   inspected,
+  followMode,
+  activeSegmentExpressions,
+  wordbookTermSet,
   settings,
   videoId,
   videoTitle,
@@ -143,6 +157,7 @@ export function InspectorPanel({
   noteInput,
   saveGroup,
   savedToast,
+  onToggleFollowMode,
   onChangeNote,
   onChangeSaveGroup,
   onAddGroup,
@@ -160,10 +175,61 @@ export function InspectorPanel({
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState<string | null>(null)
 
+  // Sentence Spotlight AI analysis (Mode 1 when active sentence has no matched idiom)
+  const [sentAi, setSentAi] = useState<AiSentenceAnalysis | null>(null)
+  const [sentAiLoading, setSentAiLoading] = useState(false)
+  const [sentAiError, setSentAiError] = useState<string | null>(null)
+
   // Close maintenance drawer whenever inspected term changes
   useEffect(() => {
     setEditorOpen(false)
   }, [inspected?.term])
+
+  // Load cached sentence AI analysis whenever activeSegment changes
+  useEffect(() => {
+    setSentAiError(null)
+    if (!activeSegment) {
+      setSentAi(null)
+      return
+    }
+    const langMode = settings.aiLanguageMode || 'bilingual'
+    setSentAi(getCachedSentenceAnalysis(videoId, activeSegment.id, langMode))
+  }, [videoId, activeSegment?.id, settings.aiLanguageMode])
+
+  const sentenceKeyWords = useMemo(
+    () => (activeSegment ? extractSentenceKeyWords(activeSegment.text, 9) : []),
+    [activeSegment]
+  )
+
+  async function runSentenceAi(forceRefresh = false) {
+    if (!activeSegment || !settings.aiEnabled) return
+    const langMode = settings.aiLanguageMode || 'bilingual'
+    if (!forceRefresh) {
+      const cached = getCachedSentenceAnalysis(videoId, activeSegment.id, langMode)
+      if (cached) {
+        setSentAi(cached)
+        setSentAiError(null)
+        return
+      }
+    }
+    setSentAiLoading(true)
+    setSentAiError(null)
+    try {
+      const res = await analyzeSentenceWithAi({
+        settings,
+        videoTitle,
+        segId: activeSegment.id,
+        sentence: activeSegment.text,
+        surroundingContext,
+      })
+      saveCachedSentenceAnalysis(videoId, activeSegment.id, res, langMode)
+      setSentAi(res)
+    } catch (e) {
+      setSentAiError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSentAiLoading(false)
+    }
+  }
 
   // Choose the best reference sentence containing the inspected term
   const contextSentenceObj = useMemo(() => {
@@ -211,7 +277,8 @@ export function InspectorPanel({
     [inspected, settings, videoId, videoTitle, contextSentenceObj, surroundingContext]
   )
 
-  // Load cached AI analysis immediately when term changes; auto-trigger if user is on AI tab
+  // Load cached AI analysis immediately when term changes;
+  // auto-trigger ONLY when user pinned/explicitly opened AI tab (avoid spamming Ollama during playback follow)
   useEffect(() => {
     if (!inspected) {
       setAiAnalysis(null)
@@ -223,7 +290,7 @@ export function InspectorPanel({
     const cached = getCachedTermAnalysis(videoId, segId, inspected.term, langMode)
     setAiAnalysis(cached)
     setAiError(null)
-    if (activeTab === 'ai' && !cached && settings.aiEnabled) {
+    if (activeTab === 'ai' && !cached && settings.aiEnabled && !followMode) {
       void runAiExplain(false)
     }
   }, [
@@ -231,6 +298,7 @@ export function InspectorPanel({
     contextSentenceObj.segId,
     videoId,
     activeTab,
+    followMode,
     settings.aiEnabled,
     settings.aiLanguageMode,
     runAiExplain,
@@ -272,22 +340,170 @@ export function InspectorPanel({
         <span className="panel-title">
           <Sparkles size={14} className="inline-icon" /> 划词 / 习语解析与词本
         </span>
-        {inspected && (
-          <span
-            className={`tag-mini ${
-              inspected.category ? categoryMeta[inspected.category].cls : 'cat-phrasal'
-            }`}
+        <div className="inspector-header-right">
+          <button
+            type="button"
+            className={`follow-pill ${followMode ? 'following' : 'pinned'}`}
+            onClick={onToggleFollowMode}
+            title={
+              followMode
+                ? '当前自动跟随正在播放的字幕句（点词/查释会自动锁定防打断）'
+                : '已锁定当前词条不被播放刷走，点击恢复自动跟随字幕'
+            }
           >
-            {inspected.category ? categoryMeta[inspected.category].label : '点词查释'} · 全片{' '}
-            {inspected.occurrences.length} 处
-          </span>
-        )}
+            {followMode ? <Link2 size={11} /> : <Pin size={11} />}
+            {followMode ? '跟随字幕' : '已锁定 · 恢复跟随'}
+          </button>
+        </div>
       </div>
 
+      {/* When following a sentence that hits multiple idioms, offer 1-click switch pills */}
+      {followMode && activeSegmentExpressions.length > 1 && (
+        <div className="seg-hit-strip">
+          <span className="muted-sm" style={{ margin: 0 }}>
+            本句命中：
+          </span>
+          {activeSegmentExpressions.map((ex) => (
+            <button
+              key={ex.term}
+              type="button"
+              className={`seg-hit-pill ${
+                inspected?.term.toLowerCase() === ex.term.toLowerCase() ? 'active' : ''
+              }`}
+              onClick={() => onInspectExpression(ex)}
+            >
+              {ex.term}
+            </button>
+          ))}
+        </div>
+      )}
+
       {!inspected ? (
-        <p className="muted">
-          点击当前句下方的任意单词按钮即可一键入本并查音标；也可以在字幕里拖选多词短语或点击高亮习语。
-        </p>
+        activeSegment ? (
+          /* Mode 1 Sentence Spotlight: shown automatically when current sentence has no matched idiom */
+          <div className="inspector-tab-body inspector-scroll">
+            <div className="spotlight-head">
+              <span className="badge-mono">▶ {activeSegment.ts}</span>
+              <span className="muted-sm" style={{ margin: 0 }}>
+                {activeSegment.speaker} · 本句速览
+              </span>
+            </div>
+
+            <div className="spotlight-sentence">{activeSegment.text}</div>
+
+            {sentenceKeyWords.length > 0 && (
+              <div className="sub-section">
+                <div className="sub-section-title">本句重点实词（点击锁定查 5-Tab 详情）</div>
+                <div className="chip-cloud">
+                  {sentenceKeyWords.map((w) => {
+                    const isSaved = wordbookTermSet.has(w.toLowerCase())
+                    return (
+                      <button
+                        key={w}
+                        type="button"
+                        className={`word-chip ${isSaved ? 'saved' : ''}`}
+                        onClick={() => onInspectTerm(w)}
+                      >
+                        {isSaved ? <Check size={11} /> : <Plus size={11} />}
+                        {w}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="sub-section">
+              <div className="ai-bar-meta">
+                <span className="sub-section-title">本句 AI 整句拆解（意译 / 断句 / 连读）</span>
+                {sentAi && (
+                  <button
+                    type="button"
+                    className="tiny-action-btn"
+                    disabled={sentAiLoading}
+                    onClick={() => void runSentenceAi(true)}
+                  >
+                    <RefreshCw size={11} /> 重讲
+                  </button>
+                )}
+              </div>
+
+              {sentAiLoading ? (
+                <div className="ai-loading-card">
+                  <Loader2 size={15} className="spin" />
+                  <span>本机 {settings.aiModel} 正在拆解整句意译与连读...</span>
+                </div>
+              ) : sentAiError ? (
+                <div className="empty-sense-box">
+                  <div className="error-banner" style={{ marginTop: 0, width: '100%' }}>
+                    {sentAiError}
+                  </div>
+                  <button type="button" className="btn btn-ghost" onClick={() => void runSentenceAi(true)}>
+                    <RefreshCw size={12} /> 重试
+                  </button>
+                </div>
+              ) : sentAi ? (
+                <>
+                  <div className="sense-card sense-card-ai">
+                    <div className="sense-card-label">地道意译 ({sentAi.model})</div>
+                    <div className="sense-zh">{sentAi.translationZh}</div>
+                  </div>
+                  {sentAi.structureBreakdown && (
+                    <div className="sense-card">
+                      <div className="ai-sub-label">意群断句与主干</div>
+                      <div className="ai-body-text">{sentAi.structureBreakdown}</div>
+                    </div>
+                  )}
+                  {sentAi.listeningTraps && (
+                    <div className="sense-card">
+                      <div className="ai-sub-label">连读与弱读听辨提醒</div>
+                      <div className="ai-body-text">{sentAi.listeningTraps}</div>
+                    </div>
+                  )}
+                  {sentAi.keyChunks.length > 0 && (
+                    <div className="idiom-cards">
+                      {sentAi.keyChunks.map((kc, idx) => (
+                        <div key={idx} className="idiom-mini-card">
+                          <div className="idiom-mini-top">
+                            <button
+                              type="button"
+                              className="inline-term-link"
+                              onClick={() => onInspectTerm(kc.chunk)}
+                            >
+                              {kc.chunk}
+                            </button>
+                            <button
+                              type="button"
+                              className="tiny-speak-btn"
+                              onClick={() => speakWithTts(kc.chunk)}
+                              title="朗读语块"
+                            >
+                              <Volume2 size={11} />
+                            </button>
+                          </div>
+                          <div className="idiom-mini-zh">{kc.meaning}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-full"
+                  disabled={!settings.aiEnabled}
+                  onClick={() => void runSentenceAi(false)}
+                >
+                  <Bot size={14} /> AI 精讲本整句（{settings.aiModel}）
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="muted">
+            点击当前句下方的任意单词按钮即可一键入本并查音标；也可以在字幕里拖选多词短语或点击高亮习语。
+          </p>
+        )
       ) : (
         <>
           {/* Compact Term Header with Inline Small Action Icons */}
@@ -333,7 +549,17 @@ export function InspectorPanel({
                 )}
               </div>
 
-              {inspected.phonetic && <span className="expr-phonetic">{inspected.phonetic}</span>}
+              <div className="expr-title-inline">
+                {inspected.phonetic && <span className="expr-phonetic">{inspected.phonetic}</span>}
+                <span
+                  className={`tag-mini ${
+                    inspected.category ? categoryMeta[inspected.category].cls : 'cat-phrasal'
+                  }`}
+                >
+                  {inspected.category ? categoryMeta[inspected.category].label : '点词查释'} · 全片{' '}
+                  {inspected.occurrences.length} 处
+                </span>
+              </div>
             </div>
 
             {inspected.zh && <div className="expr-detail-zh">{inspected.zh}</div>}

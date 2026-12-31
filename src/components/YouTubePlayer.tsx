@@ -12,7 +12,7 @@ export interface YouTubePlayerHandle {
 interface Props {
   videoId: string
   playbackRate: number
-  onTimeUpdate?: (sec: number) => void
+  onTimeUpdate?: (sec: number, playing: boolean) => void
   onPlayingChange?: (playing: boolean) => void
   onRangeEnded?: () => void
 }
@@ -128,17 +128,19 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       const p = playerRef.current
       if (!p || !readyRef.current) return
       const state = p.getPlayerState?.()
-      const t = p.getCurrentTime?.() ?? 0
-      callbacksRef.current.onTimeUpdate?.(t)
+      const playing = state === window.YT?.PlayerState.PLAYING
+      let t = p.getCurrentTime?.() ?? 0
 
       const range = rangeRef.current
-      if (range && state === window.YT?.PlayerState.PLAYING) {
+      if (range && playing) {
         // If the user manually scrubbed YouTube's timeline far outside the active range, release the range lock
         if (t < range.start - 1.5 || t > range.end + 2.5) {
           rangeRef.current = null
         } else if (t >= range.end) {
           if (range.loop) {
+            // Seek back BEFORE reporting time so the transcript highlight never flickers to the next sentence
             p.seekTo(range.start, true)
+            t = range.start
           } else {
             rangeRef.current = null
             p.pauseVideo()
@@ -146,7 +148,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
           }
         }
       }
-    }, 150)
+
+      callbacksRef.current.onTimeUpdate?.(t, playing)
+    }, 100)
 
     return () => {
       cancelled = true
@@ -182,6 +186,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       rangeRef.current = null
       p.seekTo(sec, true)
       if (autoPlay) p.playVideo()
+      else p.pauseVideo()
     },
     pause() {
       rangeRef.current = null

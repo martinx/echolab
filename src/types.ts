@@ -153,6 +153,16 @@ export interface AiDiscoveredExpression {
   whyImportant?: string
 }
 
+export interface AiSentenceAnalysis {
+  segId: string
+  translationZh: string
+  structureBreakdown: string
+  listeningTraps: string
+  keyChunks: Array<{ chunk: string; meaning: string }>
+  generatedAt: number
+  model: string
+}
+
 export interface DictionaryDefinitionItem {
   definition: string
   example?: string
