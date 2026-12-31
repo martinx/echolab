@@ -123,6 +123,13 @@ export interface AppSettings {
   aiApiKey: string
   aiAutoMineSlice: boolean
   aiLanguageMode: 'bilingual' | 'english'
+  ttsEngine: 'edge-neural' | 'openai-compat' | 'browser'
+  ttsVoice: string
+  ttsRate: string
+  ttsOpenAiBaseUrl: string
+  ttsOpenAiModel: string
+  ttsOpenAiVoice: string
+  ttsOpenAiApiKey: string
 }
 
 export interface AiTermAnalysis {

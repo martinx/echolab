@@ -10,6 +10,9 @@ public/data/*.json
 # Local LLM auto-discovered lexicon (grows privately, never conflicts with upstream git pull)
 lexicon/user-discovered.json
 
+# Local neural TTS MP3 audio cache
+.cache/
+
 # Python artifacts
 __pycache__/
 *.py[cod]

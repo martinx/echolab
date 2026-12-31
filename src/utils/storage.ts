@@ -46,6 +46,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiApiKey: '',
   aiAutoMineSlice: true,
   aiLanguageMode: 'bilingual',
+  ttsEngine: 'edge-neural',
+  ttsVoice: 'en-US-AndrewMultilingualNeural',
+  ttsRate: '+0%',
+  ttsOpenAiBaseUrl: 'http://127.0.0.1:8880/v1',
+  ttsOpenAiModel: 'kokoro',
+  ttsOpenAiVoice: 'af_heart',
+  ttsOpenAiApiKey: '',
 }
 
 export function loadWordGroups(): CustomWordGroup[] {

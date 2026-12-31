@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bot, Database, Download, Loader2, Plus, RefreshCw, RotateCcw, Settings, Trash2, Upload, X } from 'lucide-react'
+import { Bot, Database, Download, Loader2, Plus, RefreshCw, RotateCcw, Settings, Trash2, Upload, Volume2, X } from 'lucide-react'
 import type { AppSettings, CustomWordGroup, WordbookEntry } from '../types'
 import { fetchAvailableAiModels, type AiModelInfo } from '../utils/aiClient'
 import {
@@ -10,6 +10,7 @@ import {
 } from '../utils/lexicon'
 import { DEFAULT_SETTINGS, GROUP_COLORS } from '../utils/storage'
 import { YOUTUBE_SPEED_OPTIONS } from '../utils/playbackRate'
+import { EDGE_NEURAL_VOICES, playNaturalSpeech, TTS_RATE_OPTIONS } from '../utils/ttsPlayer'
 
 interface Props {
   open: boolean
@@ -57,6 +58,7 @@ export function SettingsModal({
   const [lexiconState, setLexiconState] = useState<LexiconStatusPayload | null>(null)
   const [reindexBusy, setReindexBusy] = useState(false)
   const [lexiconMsg, setLexiconMsg] = useState<string | null>(null)
+  const [ttsSampleBusy, setTtsSampleBusy] = useState(false)
 
   useEffect(() => {
     if (open && tab === 'ai') {
@@ -355,6 +357,120 @@ export function SettingsModal({
                   checked={settings.autoDictionaryLookup}
                   onChange={(e) => update('autoDictionaryLookup', e.target.checked)}
                 />
+              </div>
+
+              <div className="lexicon-panel">
+                <div className="lexicon-panel-head">
+                  <strong>
+                    <Volume2 size={13} className="inline-icon" /> 神经拟真朗读引擎 (Neural TTS)
+                  </strong>
+                  <button
+                    type="button"
+                    className="tiny-action-btn"
+                    disabled={ttsSampleBusy}
+                    onClick={async () => {
+                      setTtsSampleBusy(true)
+                      try {
+                        await playNaturalSpeech({
+                          text: 'We put more of the harness into user land so it scales cleanly under the hood.',
+                          settings,
+                        })
+                      } finally {
+                        setTtsSampleBusy(false)
+                      }
+                    }}
+                  >
+                    {ttsSampleBusy ? <Loader2 size={11} className="spin" /> : <Volume2 size={11} />}
+                    试听当前音色
+                  </button>
+                </div>
+
+                <div className="setting-row">
+                  <div>
+                    <div className="setting-name">发音引擎</div>
+                    <div className="setting-desc">
+                      Edge Neural 免费接近真人（支持美/英/印口音，本地缓存秒播）；也可切本地 Kokoro / OpenAI TTS
+                    </div>
+                  </div>
+                  <select
+                    className="mini-select"
+                    value={settings.ttsEngine}
+                    onChange={(e) =>
+                      update('ttsEngine', e.target.value as AppSettings['ttsEngine'])
+                    }
+                  >
+                    <option value="edge-neural">Edge Neural 拟真语音（推荐免费）</option>
+                    <option value="openai-compat">OpenAI 兼容 TTS（本地 Kokoro / 云端）</option>
+                    <option value="browser">浏览器系统内置</option>
+                  </select>
+                </div>
+
+                {settings.ttsEngine === 'edge-neural' && (
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span>朗读声线与口音</span>
+                      <select
+                        value={settings.ttsVoice}
+                        onChange={(e) => update('ttsVoice', e.target.value)}
+                      >
+                        {EDGE_NEURAL_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>朗读语速</span>
+                      <select
+                        value={settings.ttsRate}
+                        onChange={(e) => update('ttsRate', e.target.value)}
+                      >
+                        {TTS_RATE_OPTIONS.map((r) => (
+                          <option key={r.value} value={r.value}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {settings.ttsEngine === 'openai-compat' && (
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span>TTS Base URL（如本地 Kokoro 或 OpenAI）</span>
+                      <input
+                        placeholder="http://127.0.0.1:8880/v1"
+                        value={settings.ttsOpenAiBaseUrl}
+                        onChange={(e) => update('ttsOpenAiBaseUrl', e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>模型名（kokoro / gpt-4o-mini-tts）</span>
+                      <input
+                        value={settings.ttsOpenAiModel}
+                        onChange={(e) => update('ttsOpenAiModel', e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>音色名（af_heart / alloy / nova）</span>
+                      <input
+                        value={settings.ttsOpenAiVoice}
+                        onChange={(e) => update('ttsOpenAiVoice', e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>API Key（本地 Kokoro 留空）</span>
+                      <input
+                        type="password"
+                        placeholder="可选"
+                        value={settings.ttsOpenAiApiKey}
+                        onChange={(e) => update('ttsOpenAiApiKey', e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
           )}

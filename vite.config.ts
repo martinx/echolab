@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
@@ -589,6 +590,155 @@ function localApiPlugin(): Plugin {
           sendJson(res, 200, { ok: true, meta: updatedMeta })
         } catch (e) {
           sendJson(res, 500, { ok: false, error: String(e) })
+        }
+      })
+
+      // 6. Local Neural TTS Gateway (/api/tts) — Edge Neural TTS & OpenAI/Kokoro-Compatible with disk MP3 cache
+      server.middlewares.use('/api/tts', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        try {
+          const payload = (await readJsonBody(req)) as {
+            text?: string
+            engine?: string
+            voice?: string
+            rate?: string
+            proxy?: string
+            openaiBaseUrl?: string
+            openaiModel?: string
+            openaiVoice?: string
+            openaiApiKey?: string
+          }
+          const text = String(payload.text || '').replace(/\s+/g, ' ').trim()
+          if (!text || text.length > 1000) {
+            sendJson(res, 400, { ok: false, error: '朗读文本不能为空且需在 1000 字符以内' })
+            return
+          }
+
+          const engine = payload.engine === 'openai-compat' ? 'openai-compat' : 'edge-neural'
+          const voice =
+            engine === 'openai-compat'
+              ? String(payload.openaiVoice || 'af_heart').trim()
+              : String(payload.voice || 'en-US-AndrewMultilingualNeural').trim()
+          const rate = /^[+-]\d{1,2}%$/.test(String(payload.rate || ''))
+            ? String(payload.rate)
+            : '+0%'
+          const openaiModel = String(payload.openaiModel || 'kokoro').trim()
+
+          const cacheDir = path.resolve(process.cwd(), '.cache/tts')
+          fs.mkdirSync(cacheDir, { recursive: true })
+          const hash = crypto
+            .createHash('sha256')
+            .update(`${engine}|${openaiModel}|${voice}|${rate}|${text}`)
+            .digest('hex')
+            .slice(0, 24)
+          const cacheFile = path.join(cacheDir, `${hash}.mp3`)
+
+          if (fs.existsSync(cacheFile) && fs.statSync(cacheFile).size > 256) {
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'audio/mpeg')
+            res.setHeader('X-TTS-Cache', 'HIT')
+            res.end(fs.readFileSync(cacheFile))
+            return
+          }
+
+          if (engine === 'openai-compat') {
+            const base = normalizeBaseUrl(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1')
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+            if (payload.openaiApiKey) {
+              headers.Authorization = `Bearer ${payload.openaiApiKey.trim()}`
+            }
+            const ctrl = new AbortController()
+            const timer = setTimeout(() => ctrl.abort(), 25000)
+            const upstream = await fetch(`${base}/audio/speech`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                model: openaiModel,
+                voice,
+                input: text,
+                response_format: 'mp3',
+              }),
+              signal: ctrl.signal,
+            })
+            clearTimeout(timer)
+            if (!upstream.ok) {
+              const errText = await upstream.text().catch(() => '')
+              sendJson(res, upstream.status, {
+                ok: false,
+                error: `TTS 接口返回 HTTP ${upstream.status}: ${errText.slice(0, 200)}`,
+              })
+              return
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer())
+            const tmp = `${cacheFile}.tmp`
+            fs.writeFileSync(tmp, buf)
+            fs.renameSync(tmp, cacheFile)
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'audio/mpeg')
+            res.setHeader('X-TTS-Cache', 'MISS')
+            res.end(buf)
+            return
+          }
+
+          // Edge Neural TTS via local `edge-tts` CLI (with `uvx edge-tts` fallback)
+          const home = process.env.HOME || ''
+          const edgeCandidates = [
+            path.join(home, '.local/bin/edge-tts'),
+            '/opt/homebrew/bin/edge-tts',
+            '/usr/local/bin/edge-tts',
+          ]
+          const edgeBin = edgeCandidates.find((p) => fs.existsSync(p))
+          const extraPaths = [path.join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
+          const mergedPath = [...extraPaths, process.env.PATH || ''].join(':')
+
+          const tmpFile = `${cacheFile}.${Date.now()}.mp3`
+          const ttsArgs = ['--voice', voice, `--rate=${rate}`, '--text', text, '--write-media', tmpFile]
+          if (payload.proxy && String(payload.proxy).trim()) {
+            ttsArgs.push('--proxy', String(payload.proxy).trim())
+          }
+
+          const cmdBin = edgeBin || 'uvx'
+          const cmdArgs = edgeBin ? ttsArgs : ['edge-tts', ...ttsArgs]
+
+          await new Promise<void>((resolve, reject) => {
+            const child = spawn(cmdBin, cmdArgs, {
+              cwd: process.cwd(),
+              env: { ...process.env, PATH: mergedPath },
+            })
+            let errOut = ''
+            const timer = setTimeout(() => {
+              child.kill('SIGKILL')
+              reject(new Error('edge-tts 合成超时'))
+            }, 20000)
+            child.stderr.on('data', (d) => {
+              errOut += d.toString()
+            })
+            child.on('error', (err) => {
+              clearTimeout(timer)
+              reject(err)
+            })
+            child.on('close', (code) => {
+              clearTimeout(timer)
+              if (code === 0 && fs.existsSync(tmpFile) && fs.statSync(tmpFile).size > 256) {
+                resolve()
+              } else {
+                reject(new Error(errOut.slice(-260) || `edge-tts exit ${code}`))
+              }
+            })
+          })
+
+          fs.renameSync(tmpFile, cacheFile)
+          const mp3 = fs.readFileSync(cacheFile)
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'audio/mpeg')
+          res.setHeader('X-TTS-Cache', 'MISS')
+          res.end(mp3)
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          sendJson(res, 502, { ok: false, error: `神经语音合成失败：${msg}` })
         }
       })
 

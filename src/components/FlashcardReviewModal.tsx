@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react'
 import { BookOpen, Eye, RotateCcw, Volume2, X } from 'lucide-react'
-import type { WordbookEntry } from '../types'
+import type { AppSettings, WordbookEntry } from '../types'
 import type { ReviewRating } from '../utils/storage'
+import { playNaturalSpeech } from '../utils/ttsPlayer'
 
 interface Props {
   open: boolean
   entries: WordbookEntry[]
+  settings: AppSettings
   masteredGroupId: string
   onClose: () => void
   onRate: (entryId: string, rating: ReviewRating) => void
@@ -20,6 +22,7 @@ function maskTermInSentence(sentence: string, term: string): string {
 export function FlashcardReviewModal({
   open,
   entries,
+  settings,
   masteredGroupId,
   onClose,
   onRate,
@@ -47,12 +50,6 @@ export function FlashcardReviewModal({
     setRevealed(false)
     setShowHint(false)
     setReviewedCount((c) => c + 1)
-  }
-
-  function playDictionaryAudio(url: string) {
-    if (!url) return
-    const a = new Audio(url)
-    a.play().catch(() => {})
   }
 
   return (
@@ -124,14 +121,18 @@ export function FlashcardReviewModal({
                   <div className="fc-term-row">
                     <span className="fc-term">{card.term}</span>
                     {card.phonetic && <span className="fc-phonetic">{card.phonetic}</span>}
-                    {card.audioUrl && (
-                      <button
-                        className="btn btn-ghost"
-                        onClick={() => playDictionaryAudio(card.audioUrl!)}
-                      >
-                        <Volume2 size={14} /> 单词发音
-                      </button>
-                    )}
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() =>
+                        void playNaturalSpeech({
+                          text: card.term,
+                          settings,
+                          dictionaryAudioUrl: card.audioUrl,
+                        })
+                      }
+                    >
+                      <Volume2 size={14} /> 拟真发音
+                    </button>
                   </div>
                   {card.zh && <div className="fc-zh">{card.zh}</div>}
                   {card.en && <div className="fc-en">{card.en}</div>}

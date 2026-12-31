@@ -1735,6 +1735,7 @@ export function App() {
       <FlashcardReviewModal
         open={reviewOpen}
         entries={wordbook}
+        settings={settings}
         masteredGroupId={masteredGroupId}
         onClose={() => setReviewOpen(false)}
         onRate={handleRateFlashcard}

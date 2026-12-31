@@ -44,6 +44,7 @@ import {
   findRelatedIdiomsAndPhrases,
 } from '../utils/dictionary'
 import { extractSentenceKeyWords } from '../utils/syncTime'
+import { playNaturalSpeech } from '../utils/ttsPlayer'
 
 export interface InspectedTerm {
   term: string
@@ -98,28 +99,6 @@ interface Props {
   onInspectExpression: (expr: ExpressionItem) => void
   onRetryLookup: (term: string) => void
   onOpenSettings: () => void
-}
-
-function speakText(text: string, audioUrl?: string) {
-  if (audioUrl) {
-    const audio = new Audio(audioUrl)
-    audio.play().catch(() => speakWithTts(text))
-    return
-  }
-  speakWithTts(text)
-}
-
-function speakWithTts(text: string) {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-  try {
-    window.speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance(text)
-    u.lang = 'en-US'
-    u.rate = 0.95
-    window.speechSynthesis.speak(u)
-  } catch {
-    // ignore
-  }
 }
 
 function highlightTermInSentence(text: string, term: string) {
@@ -179,6 +158,19 @@ export function InspectorPanel({
   const [sentAi, setSentAi] = useState<AiSentenceAnalysis | null>(null)
   const [sentAiLoading, setSentAiLoading] = useState(false)
   const [sentAiError, setSentAiError] = useState<string | null>(null)
+  const [speakingText, setSpeakingText] = useState<string | null>(null)
+
+  const handleSpeak = useCallback(
+    async (text: string, dictionaryAudioUrl?: string) => {
+      setSpeakingText(text)
+      try {
+        await playNaturalSpeech({ text, settings, dictionaryAudioUrl })
+      } finally {
+        setSpeakingText((cur) => (cur === text ? null : cur))
+      }
+    },
+    [settings]
+  )
 
   // Close maintenance drawer whenever inspected term changes
   useEffect(() => {
@@ -475,10 +467,14 @@ export function InspectorPanel({
                             <button
                               type="button"
                               className="tiny-speak-btn"
-                              onClick={() => speakWithTts(kc.chunk)}
-                              title="朗读语块"
+                              onClick={() => void handleSpeak(kc.chunk)}
+                              title="神经拟真朗读语块"
                             >
-                              <Volume2 size={11} />
+                              {speakingText === kc.chunk ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <Volume2 size={11} />
+                              )}
                             </button>
                           </div>
                           <div className="idiom-mini-zh">{kc.meaning}</div>
@@ -515,10 +511,14 @@ export function InspectorPanel({
                 <button
                   type="button"
                   className="term-mini-icon"
-                  title="朗读发音"
-                  onClick={() => speakText(inspected.term, inspected.audioUrl)}
+                  title="神经拟真朗读发音"
+                  onClick={() => void handleSpeak(inspected.term, inspected.audioUrl)}
                 >
-                  <Volume2 size={14} />
+                  {speakingText === inspected.term ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <Volume2 size={14} />
+                  )}
                 </button>
 
                 <button
@@ -810,10 +810,14 @@ export function InspectorPanel({
                               <button
                                 type="button"
                                 className="tiny-speak-btn"
-                                title="朗读"
-                                onClick={() => speakWithTts(item.phrase)}
+                                title="神经拟真朗读"
+                                onClick={() => void handleSpeak(item.phrase)}
                               >
-                                <Volume2 size={11} />
+                                {speakingText === item.phrase ? (
+                                  <Loader2 size={11} className="spin" />
+                                ) : (
+                                  <Volume2 size={11} />
+                                )}
                               </button>
                             </div>
                             <div className="idiom-mini-zh">{item.meaningZh}</div>
@@ -835,10 +839,14 @@ export function InspectorPanel({
                               <button
                                 type="button"
                                 className="tiny-speak-btn"
-                                title="朗读地道表达"
-                                onClick={() => speakWithTts(alt.en)}
+                                title="神经拟真朗读地道表达"
+                                onClick={() => void handleSpeak(alt.en)}
                               >
-                                <Volume2 size={11} />
+                                {speakingText === alt.en ? (
+                                  <Loader2 size={11} className="spin" />
+                                ) : (
+                                  <Volume2 size={11} />
+                                )}
                               </button>
                             </div>
                             {alt.zh && <div className="idiom-mini-en">{alt.zh}</div>}
@@ -898,10 +906,14 @@ export function InspectorPanel({
                                 <button
                                   type="button"
                                   className="tiny-speak-btn"
-                                  title="朗读例句"
-                                  onClick={() => speakWithTts(d.example!)}
+                                  title="神经拟真朗读例句"
+                                  onClick={() => void handleSpeak(d.example!)}
                                 >
-                                  <Volume2 size={11} />
+                                  {speakingText === d.example ? (
+                                    <Loader2 size={11} className="spin" />
+                                  ) : (
+                                    <Volume2 size={11} />
+                                  )}
                                 </button>
                               </div>
                             )}
@@ -954,13 +966,17 @@ export function InspectorPanel({
                             <button
                               type="button"
                               className="tiny-speak-btn"
-                              title="朗读短语"
+                              title="神经拟真朗读短语"
                               onClick={(e) => {
                                 e.stopPropagation()
-                                speakWithTts(item.term)
+                                void handleSpeak(item.term)
                               }}
                             >
-                              <Volume2 size={11} />
+                              {speakingText === item.term ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <Volume2 size={11} />
+                              )}
                             </button>
                           </div>
                         </div>
@@ -983,8 +999,8 @@ export function InspectorPanel({
                         key={c.phrase}
                         type="button"
                         className="colloc-chip"
-                        title="点击朗读这个搭配"
-                        onClick={() => speakWithTts(c.phrase)}
+                        title="点击神经拟真朗读这个搭配"
+                        onClick={() => void handleSpeak(c.phrase)}
                       >
                         <Volume2 size={11} />
                         <span>{c.phrase}</span>
@@ -1046,7 +1062,7 @@ export function InspectorPanel({
                         key={idx}
                         type="button"
                         className="phonetic-pill"
-                        onClick={() => speakText(inspected.term, ph.audio || undefined)}
+                        onClick={() => void handleSpeak(inspected.term, ph.audio || undefined)}
                       >
                         <Volume2 size={12} />
                         {ph.accentLabel && <span className="ph-accent">{ph.accentLabel}</span>}
@@ -1057,7 +1073,7 @@ export function InspectorPanel({
                     <button
                       type="button"
                       className="phonetic-pill"
-                      onClick={() => speakText(inspected.term, inspected.audioUrl || undefined)}
+                      onClick={() => void handleSpeak(inspected.term, inspected.audioUrl || undefined)}
                     >
                       <Volume2 size={12} />
                       <span>{inspected.phonetic || inspected.term}（朗读）</span>

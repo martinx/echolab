@@ -3,6 +3,7 @@ import { ArrowLeftRight, Bot, Loader2, Mic, Play, Square, Volume2 } from 'lucide
 import type { AiRetellFeedback, AppSettings, Segment, SpeechEvalResult } from '../types'
 import { evaluateRetellWithAi } from '../utils/aiClient'
 import { evaluateSpeech } from '../utils/speechDiff'
+import { playNaturalSpeech } from '../utils/ttsPlayer'
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string
@@ -55,19 +56,6 @@ interface Props {
 }
 
 type PracticeMode = 'shadow' | 'retell'
-
-function speakTts(text: string) {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-  try {
-    window.speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance(text)
-    u.lang = 'en-US'
-    u.rate = 0.95
-    window.speechSynthesis.speak(u)
-  } catch {
-    // ignore
-  }
-}
 
 export function RecorderPanel({
   segment,
@@ -396,8 +384,8 @@ export function RecorderPanel({
                   <button
                     type="button"
                     className="tiny-speak-btn"
-                    title="朗读母语地道改写"
-                    onClick={() => speakTts(retellFeedback.nativeRewrite)}
+                    title="神经拟真朗读母语改写"
+                    onClick={() => void playNaturalSpeech({ text: retellFeedback.nativeRewrite, settings })}
                   >
                     <Volume2 size={11} />
                   </button>
