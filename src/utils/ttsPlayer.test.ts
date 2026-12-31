@@ -6,6 +6,7 @@ import {
   makeTtsMemoryKey,
   playNaturalSpeech,
   prefetchNaturalSpeech,
+  setActiveSpeechPlaybackRate,
   shouldPreferDictionaryHumanAudio,
   stopCurrentSpeechPlayback,
 } from './ttsPlayer'
@@ -171,5 +172,60 @@ describe('hybrid neural TTS player helpers & concurrency safety (P1-08)', () => 
     const res = await playNaturalSpeech({ text: 'under the hood', settings: DEFAULT_SETTINGS })
     expect(res.source).toBe('neural')
     expect(fetchCount).toBe(1)
+  })
+
+  it('applies playbackRate to Demo/TTS audio and updates active audio rate live mid-playback', async () => {
+    const seenRates: number[] = []
+    let currentInstance: { playbackRate: number; finish: () => void } | null = null
+    URL.createObjectURL = () => 'blob:rate-test'
+    URL.revokeObjectURL = () => {}
+
+    class MockAudio {
+      src: string
+      currentTime = 0
+      playbackRate = 1
+      preservesPitch = false
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(src: string) {
+        this.src = src
+      }
+      play() {
+        seenRates.push(this.playbackRate)
+        currentInstance = {
+          get playbackRate() {
+            return self.playbackRate
+          },
+          set playbackRate(v: number) {
+            self.playbackRate = v
+          },
+          finish: () => this.onended?.(),
+        }
+        const self = this
+        return Promise.resolve()
+      }
+      pause() {}
+    }
+    ;(globalThis as unknown as { Audio: typeof Audio }).Audio = MockAudio as unknown as typeof Audio
+
+    globalThis.fetch = (async () =>
+      new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/mpeg' },
+      })) as unknown as typeof fetch
+
+    const p = playNaturalSpeech({
+      text: 'slow speed drill sentence',
+      settings: DEFAULT_SETTINGS,
+      playbackRate: 0.5,
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(seenRates[0]).toBe(0.5)
+
+    setActiveSpeechPlaybackRate(1.25)
+    expect(currentInstance?.playbackRate).toBe(1.25)
+    currentInstance?.finish()
+    const res = await p
+    expect(res.source).toBe('neural')
   })
 })

@@ -106,7 +106,17 @@ export function clearTtsMemoryCache(): void {
   blobCache.clear()
 }
 
-function playAudioUrl(url: string, mySeq: number): Promise<boolean> {
+export function setActiveSpeechPlaybackRate(rate: number): void {
+  if (!activeAudio || !Number.isFinite(rate)) return
+  const clamped = Math.max(0.5, Math.min(2.0, rate))
+  try {
+    activeAudio.playbackRate = clamped
+  } catch {
+    // ignore
+  }
+}
+
+function playAudioUrl(url: string, mySeq: number, playbackRate = 1.0): Promise<boolean> {
   return new Promise((resolve, reject) => {
     if (mySeq !== playSeq) {
       resolve(false)
@@ -114,6 +124,13 @@ function playAudioUrl(url: string, mySeq: number): Promise<boolean> {
     }
     stopCurrentSpeechPlayback()
     const audio = new Audio(url)
+    const clampedRate = Number.isFinite(playbackRate)
+      ? Math.max(0.5, Math.min(2.0, playbackRate))
+      : 1.0
+    audio.playbackRate = clampedRate
+    if ('preservesPitch' in audio) {
+      ;(audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true
+    }
     activeAudio = audio
     let settled = false
     const done = (played: boolean) => {
@@ -142,7 +159,12 @@ function playAudioUrl(url: string, mySeq: number): Promise<boolean> {
   })
 }
 
-function speakBrowserFallback(text: string, voiceHint: string, mySeq: number): Promise<boolean> {
+function speakBrowserFallback(
+  text: string,
+  voiceHint: string,
+  mySeq: number,
+  playbackRate = 1.0
+): Promise<boolean> {
   return new Promise((resolve) => {
     if (mySeq !== playSeq) {
       resolve(false)
@@ -175,7 +197,7 @@ function speakBrowserFallback(text: string, voiceHint: string, mySeq: number): P
         voices.find((v) => v.lang.startsWith(langPrefix)) ||
         voices.find((v) => v.lang.startsWith('en'))
       if (preferred) u.voice = preferred
-      u.rate = 0.94
+      u.rate = Number.isFinite(playbackRate) ? Math.max(0.5, Math.min(2.0, playbackRate)) : 0.94
       u.onend = () => done(true)
       u.onerror = () => done(false)
       window.speechSynthesis.speak(u)
@@ -268,11 +290,13 @@ export async function playNaturalSpeech(params: {
   text: string
   settings: AppSettings
   dictionaryAudioUrl?: string
+  playbackRate?: number
 }): Promise<{ source: 'dictionary' | 'neural' | 'browser' | 'canceled' }> {
   const cleanText = params.text.replace(/\s+/g, ' ').trim()
   if (!cleanText) return { source: 'canceled' }
 
   const mySeq = ++playSeq
+  const rate = params.playbackRate ?? 1.0
   stopCurrentSpeechPlayback()
 
   // Respect Strict Local Mode (P0-04): disallow Microsoft Edge online TTS when strictLocalMode is enabled
@@ -292,7 +316,7 @@ export async function playNaturalSpeech(params: {
     params.dictionaryAudioUrl
   ) {
     try {
-      const played = await playAudioUrl(params.dictionaryAudioUrl, mySeq)
+      const played = await playAudioUrl(params.dictionaryAudioUrl, mySeq, rate)
       if (mySeq !== playSeq) return { source: 'canceled' }
       if (played) return { source: 'dictionary' }
     } catch {
@@ -306,7 +330,7 @@ export async function playNaturalSpeech(params: {
     const cachedBlobUrl = blobCache.get(memKey)
     if (cachedBlobUrl) {
       try {
-        const played = await playAudioUrl(cachedBlobUrl, mySeq)
+        const played = await playAudioUrl(cachedBlobUrl, mySeq, rate)
         if (mySeq !== playSeq) return { source: 'canceled' }
         if (played) return { source: 'neural' }
       } catch {
@@ -361,7 +385,7 @@ export async function playNaturalSpeech(params: {
           }
         }
         blobCache.set(memKey, url)
-        const played = await playAudioUrl(url, mySeq)
+        const played = await playAudioUrl(url, mySeq, rate)
         return { source: played && mySeq === playSeq ? 'neural' : 'canceled' }
       }
     } catch {
@@ -375,7 +399,8 @@ export async function playNaturalSpeech(params: {
   const played = await speakBrowserFallback(
     cleanText,
     params.settings.ttsVoice || params.settings.speechLang,
-    mySeq
+    mySeq,
+    rate
   )
   return { source: played && mySeq === playSeq ? 'browser' : 'canceled' }
 }

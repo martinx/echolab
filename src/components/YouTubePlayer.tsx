@@ -105,6 +105,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   const readyRef = useRef(false)
   const desiredRateRef = useRef(playbackRate)
   desiredRateRef.current = playbackRate
+  const lastRequestedRateAtRef = useRef(0)
   const rangeRef = useRef<{
     start: number
     end: number
@@ -114,11 +115,12 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   const callbacksRef = useRef({ onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded })
   callbacksRef.current = { onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded }
 
-  const applyRateToPlayer = (p: YTPlayerInstance | null, rate: number) => {
+  const applyRateToPlayer = (p: YTPlayerInstance | null, rate: number, force = false) => {
     if (!p || !readyRef.current) return
     const available = p.getAvailablePlaybackRates?.()
     const target = resolveSupportedPlaybackRate(rate, available)
-    if (p.getPlaybackRate?.() !== target) {
+    lastRequestedRateAtRef.current = Date.now()
+    if (force || p.getPlaybackRate?.() !== target) {
       p.setPlaybackRate(target)
     }
   }
@@ -147,19 +149,24 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         events: {
           onReady: () => {
             readyRef.current = true
-            applyRateToPlayer(playerRef.current, desiredRateRef.current)
+            applyRateToPlayer(playerRef.current, desiredRateRef.current, true)
           },
           onStateChange: (e) => {
             const playing = e.data === window.YT?.PlayerState.PLAYING
             if (playing) {
-              // Re-apply rate on PLAYING because YouTube can reset rate on initial buffer
-              applyRateToPlayer(playerRef.current, desiredRateRef.current)
+              // Re-apply rate on PLAYING because YouTube resets rate to 1x on initial buffer/seek
+              applyRateToPlayer(playerRef.current, desiredRateRef.current, true)
             }
             callbacksRef.current.onPlayingChange?.(playing)
           },
           onPlaybackRateChange: (e) => {
             if (typeof e?.data === 'number' && Number.isFinite(e.data)) {
-              callbacksRef.current.onRateChange?.(e.data)
+              // Ignore YouTube's transient 1x reset right after our own programmatic rate/seek call;
+              // only sync back to UI when the user manually changes speed inside YouTube's gear menu.
+              if (Date.now() - lastRequestedRateAtRef.current > 1200) {
+                desiredRateRef.current = e.data
+                callbacksRef.current.onRateChange?.(e.data)
+              }
             }
           },
         },
@@ -172,6 +179,17 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       const state = p.getPlayerState?.()
       const playing = state === window.YT?.PlayerState.PLAYING
       let t = p.getCurrentTime?.() ?? 0
+
+      // Guard against YouTube silently dropping playbackRate back to 1x right after seek/buffer
+      if (playing && Date.now() - lastRequestedRateAtRef.current <= 1200) {
+        const expected = resolveSupportedPlaybackRate(
+          desiredRateRef.current,
+          p.getAvailablePlaybackRates?.()
+        )
+        if (Math.abs((p.getPlaybackRate?.() ?? expected) - expected) > 0.01) {
+          p.setPlaybackRate(expected)
+        }
+      }
 
       const range = rangeRef.current
       if (range && playing) {
@@ -209,7 +227,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
 
   useEffect(() => {
     if (!isDemoMode) {
-      applyRateToPlayer(playerRef.current, playbackRate)
+      applyRateToPlayer(playerRef.current, playbackRate, true)
     }
   }, [playbackRate, isDemoMode])
 
@@ -223,11 +241,12 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       if (!p || !readyRef.current) return
       const nextRate = rate ?? desiredRateRef.current
       desiredRateRef.current = nextRate
-      applyRateToPlayer(p, nextRate)
       // Preserve sub-second precision (minimum 0.25s instead of forcing 1.0s)
       rangeRef.current = { start, end: Math.max(start + 0.25, end), loop, mode }
       p.seekTo(start, true)
       p.playVideo()
+      // Apply rate AFTER seekTo/playVideo so YouTube doesn't reset it during seek buffering
+      applyRateToPlayer(p, nextRate, true)
     },
     setLoop(loop) {
       // P1-02: immediately update active sentence-loop behavior mid-playback without affecting slice/AB playback
@@ -263,7 +282,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     },
     setRate(rate) {
       desiredRateRef.current = rate
-      applyRateToPlayer(playerRef.current, rate)
+      applyRateToPlayer(playerRef.current, rate, true)
     },
   }))
 

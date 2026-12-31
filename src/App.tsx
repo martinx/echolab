@@ -62,7 +62,7 @@ import { lookupEnglishWord } from './utils/dictionary'
 import { upsertDiscoveredExpressions } from './utils/lexicon'
 import { findSegmentAtTime, shouldSyncSubtitleAtTime } from './utils/syncTime'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
-import { playNaturalSpeech } from './utils/ttsPlayer'
+import { playNaturalSpeech, setActiveSpeechPlaybackRate } from './utils/ttsPlayer'
 import {
   applySrsRating,
   deleteCustomVideo,
@@ -849,14 +849,14 @@ export function App() {
       setDemoPlaying(true)
       setIsPlaying(true)
       try {
-        await playNaturalSpeech({ text: seg.text, settings })
+        await playNaturalSpeech({ text: seg.text, settings, playbackRate })
         onEnded?.()
       } finally {
         setDemoPlaying(false)
         setIsPlaying(false)
       }
     },
-    [settings]
+    [settings, playbackRate]
   )
 
   const playSegment = useCallback(
@@ -1669,6 +1669,7 @@ export function App() {
                         onClick={() => {
                           setPlaybackRate(sp)
                           playerRef.current?.setRate(sp)
+                          setActiveSpeechPlaybackRate(sp)
                         }}
                       >
                         {sp}x
