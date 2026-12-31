@@ -73,14 +73,17 @@
       }
 
       .nav-inner {
-        display: flex;
+        width: 100%;
+        padding: 0 clamp(20px, 3vw, 44px);
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
         align-items: center;
-        justify-content: space-between;
         height: 64px;
         gap: 16px;
       }
 
       .brand {
+        justify-self: start;
         display: inline-flex;
         align-items: center;
         gap: 10px;
@@ -102,11 +105,17 @@
       }
 
       .nav-links {
+        justify-self: center;
         display: flex;
         align-items: center;
-        gap: 22px;
+        gap: 28px;
         font-size: 14px;
+        font-weight: 500;
         color: var(--muted);
+      }
+
+      .nav-links a {
+        transition: color 0.15s;
       }
 
       .nav-links a:hover {
@@ -114,26 +123,41 @@
       }
 
       .nav-actions {
+        justify-self: end;
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
       }
 
-      .lang-btn {
+      .nav-icon-btn {
+        width: 36px;
+        height: 36px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 10px;
         border: 1px solid var(--border);
-        background: var(--panel);
-        color: var(--text);
-        border-radius: 999px;
-        padding: 6px 12px;
-        font-size: 12.5px;
-        font-weight: 600;
+        background: rgba(17, 25, 46, 0.82);
+        color: #cbd5e1;
+        font-size: 17px;
+        line-height: 1;
         cursor: pointer;
-        transition: border-color 0.15s, background 0.15s;
+        padding: 0;
+        transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.14s;
       }
 
-      .lang-btn:hover {
+      .nav-icon-btn:hover {
         border-color: var(--accent);
         background: var(--panel-2);
+        color: #fff;
+        transform: translateY(-1px);
+      }
+
+      .nav-icon-btn svg {
+        width: 18px;
+        height: 18px;
+        fill: currentColor;
+        display: block;
       }
 
       .btn {
@@ -677,6 +701,9 @@
         .grid-3, .grid-4, .kbd-grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
+        .nav-inner {
+          grid-template-columns: 1fr auto;
+        }
         .nav-links {
           display: none;
         }
@@ -695,7 +722,7 @@
   <body>
     <!-- Navbar -->
     <header class="nav">
-      <div class="container nav-inner">
+      <div class="nav-inner">
         <a href="#" class="brand">
           <span class="brand-mark">🎧</span>
           <span>EchoLab</span>
@@ -725,14 +752,26 @@
         </nav>
 
         <div class="nav-actions">
-          <button id="langToggle" class="lang-btn" type="button">中文 / EN</button>
+          <button
+            id="langToggle"
+            class="nav-icon-btn"
+            type="button"
+            aria-label="Toggle language"
+            title="Switch language"
+          >
+            🇨🇳
+          </button>
           <a
-            class="btn btn-primary btn-sm"
+            class="nav-icon-btn"
             href="https://github.com/martinx/echolab"
             target="_blank"
             rel="noreferrer"
+            aria-label="GitHub Repository"
+            title="GitHub"
           >
-            GitHub ★
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+            </svg>
           </a>
         </div>
       </div>
@@ -1355,7 +1394,10 @@
         currentLang = lang;
         document.body.classList.toggle('lang-zh', lang === 'zh');
         document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-        document.getElementById('langToggle').textContent = lang === 'zh' ? 'Switch to EN' : '切换中文';
+        const toggleBtn = document.getElementById('langToggle');
+        toggleBtn.textContent = lang === 'zh' ? '🇺🇸' : '🇨🇳';
+        toggleBtn.title = lang === 'zh' ? 'Switch to English' : '切换为中文';
+        toggleBtn.setAttribute('aria-label', toggleBtn.title);
         renderShot(currentShot);
       }
 
