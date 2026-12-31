@@ -6,6 +6,7 @@ import type {
   ExpressionItem,
   ExpressionOccurrence,
 } from '../types'
+import { getBuiltinLexiconEntries } from './lexicon'
 
 const lookupCache = new Map<string, DictionaryLookupResult | null>()
 
@@ -27,66 +28,6 @@ export interface RelatedIdiomItem {
   source: 'video' | 'builtin'
   expr?: ExpressionItem
 }
-
-/**
- * Curated everyday + engineering idioms/collocations keyed by stem/keyword.
- * Gives learners immediate idiomatic extensions even when offline or beyond the video.
- */
-const BUILTIN_IDIOM_BANK: Array<{ keys: string[]; term: string; zh: string; en: string }> = [
-  { keys: ['harness'], term: 'agent harness', zh: 'Agent 运行脚手架 / 外壳框架', en: 'the orchestration loop, tools, and guardrails wrapped around an LLM' },
-  { keys: ['harness'], term: 'test harness', zh: '测试框架 / 自动化测试脚手架', en: 'a collection of software and test data configured to test a program unit' },
-  { keys: ['harness'], term: 'harness the power of', zh: '驾驭 / 充分利用……的力量', en: 'to bring under control and use the strength or potential of something' },
-  { keys: ['harness'], term: 'in harness', zh: '在岗工作；携手合作', en: 'actively engaged in routine work, or working together smoothly' },
-  { keys: ['set', 'set up'], term: 'set up', zh: '搭建 / 配置好 / 成立', en: 'to configure, establish, or arrange a system or environment' },
-  { keys: ['set', 'set up'], term: 'set the bar', zh: '设定标准 / 树立标杆', en: 'to establish a level of quality or expectation to meet' },
-  { keys: ['set', 'set up'], term: 'set out to', zh: '着手开始做某事', en: 'to begin a task with a clear intention or goal' },
-  { keys: ['set', 'set up'], term: 'set off', zh: '触发 / 引发；出发', en: 'to trigger a chain reaction or start a journey' },
-  { keys: ['bake', 'baked', 'bake in'], term: 'baked in', zh: '原生内置 / 写死在底层里', en: 'permanently built into a system or design so it is hard to separate' },
-  { keys: ['bake', 'baked', 'bake in'], term: 'half-baked', zh: '考虑不周的 / 半成品的', en: 'not thoroughly planned or carefully thought out' },
-  { keys: ['ship', 'shipping'], term: 'ship it', zh: '直接上线发布', en: 'to release a product or feature to users without further delay' },
-  { keys: ['ship', 'shipping'], term: 'ship fast and iterate', zh: '快速上线并小步迭代', en: 'release an early working version quickly and improve based on feedback' },
-  { keys: ['boil'], term: 'boil down to', zh: '归根结底在于', en: 'to reduce a complex situation to its most essential point' },
-  { keys: ['boil'], term: 'boil the ocean', zh: '摊子铺太大 / 试图一次性做完不可能的事', en: 'to undertake an overly ambitious or impossible scope of work' },
-  { keys: ['spin'], term: 'spin up', zh: '快速拉起 / 启动实例或环境', en: 'to quickly provision and start a server, container, or project' },
-  { keys: ['spin'], term: 'spin off', zh: '拆分独立出去', en: 'to separate part of a product or company into an independent entity' },
-  { keys: ['scale'], term: 'scale up / scale out', zh: '纵向扩容 / 横向扩展', en: 'add resources to one node (up) vs. add more nodes (out)' },
-  { keys: ['scale'], term: 'at scale', zh: '在大规模生产环境下', en: 'operating reliably with large traffic, data volume, or user counts' },
-  { keys: ['double'], term: 'double down on', zh: '加倍投入 / 坚定押注', en: 'to strengthen commitment to a chosen strategy or bet' },
-  { keys: ['ramp'], term: 'ramp up', zh: '快速上手 / 产能或流量爬坡', en: 'to increase speed, output, or familiarity over a short period' },
-  { keys: ['drill'], term: 'drill down into', zh: '深挖细究', en: 'to inspect finer details beneath a high-level summary' },
-  { keys: ['push'], term: 'push back on', zh: '提出异议 / 顶回去（温和拒绝不合理需求）', en: 'to challenge or resist a proposal or timeline professionally' },
-  { keys: ['lean'], term: 'lean into', zh: '顺势拥抱并放大优势', en: 'to embrace a trend or challenge proactively instead of resisting it' },
-  { keys: ['trade', 'tradeoff', 'trade-off'], term: 'trade-off', zh: '权衡取舍', en: 'a balance achieved between two desirable but incompatible features' },
-  { keys: ['figure'], term: 'figure out', zh: '搞明白 / 想出解决办法', en: 'to understand or solve something through reasoning or experimentation' },
-  { keys: ['pan'], term: 'pan out', zh: '最终奏效 / 结果令人满意', en: 'to turn out well or succeed in the end' },
-  { keys: ['scratch'], term: 'from scratch', zh: '从零开始 / 白手起家', en: 'starting from the very beginning without pre-built pieces' },
-  { keys: ['scratch'], term: 'scratch your own itch', zh: '先解决自己的痛点', en: 'build a tool to solve a real problem you personally experience' },
-  { keys: ['ground'], term: 'from the ground up', zh: '从底层彻底重构 / 从零搭建', en: 'designed and built completely from the foundational layer' },
-  { keys: ['ground'], term: 'hit the ground running', zh: '一上来就进入高效状态', en: 'to start a new role or project energetically and productively right away' },
-  { keys: ['loop'], term: 'in the loop / out of the loop', zh: '知情参与 / 蒙在鼓里', en: 'kept informed about ongoing decisions (or left uninformed)' },
-  { keys: ['loop'], term: 'human in the loop', zh: '人机协同闭环', en: 'a workflow where a human reviews or steers automated decisions' },
-  { keys: ['edge'], term: 'edge case', zh: '边界情况 / 极端异常场景', en: 'a rare or extreme operating condition that can break naive logic' },
-  { keys: ['edge'], term: 'bleeding edge', zh: '最前沿但尚不稳定的技术', en: 'technology so new it carries high risk of bugs or breaking changes' },
-  { keys: ['hook'], term: 'hook into', zh: '接入 / 挂钩到某个生命周期或接口', en: 'to connect custom logic into an existing system or event' },
-  { keys: ['hook'], term: 'off the hook', zh: '免于追责 / 摆脱麻烦', en: 'relieved of responsibility or out of trouble' },
-  { keys: ['cut'], term: 'cut corners', zh: '偷工减料 / 走捷径牺牲质量', en: 'to do something hastily or cheaply at the expense of quality' },
-  { keys: ['cut'], term: 'cutting edge', zh: '业界最前沿', en: 'the latest and most advanced stage of development' },
-  { keys: ['break'], term: 'break down', zh: '拆解问题；系统崩溃故障', en: 'to decompose into smaller parts, or to stop functioning' },
-  { keys: ['break'], term: 'breaking change', zh: '破坏性变更（不向下兼容）', en: 'an API or behavior change that breaks existing callers' },
-  { keys: ['roll'], term: 'roll out', zh: '逐步灰度发布 / 推广上线', en: 'to launch a new feature or system gradually' },
-  { keys: ['roll'], term: 'roll back', zh: '回滚到上一稳定版本', en: 'to revert a deployment or database state to a prior safe version' },
-  { keys: ['iron'], term: 'iron out', zh: '解决掉残余小毛病 / 磨平细节', en: 'to resolve minor remaining issues or rough edges' },
-  { keys: ['wrap'], term: 'wrap your head around', zh: '彻底理解消化（复杂概念）', en: 'to fully comprehend something complex or unfamiliar' },
-  { keys: ['wrap'], term: 'wrap up', zh: '收尾结束', en: 'to bring a meeting, task, or discussion to a close' },
-  { keys: ['step'], term: 'step back', zh: '退一步从全局审视', en: 'to pause and view a problem from a broader perspective' },
-  { keys: ['step'], term: 'step up', zh: '挺身而出承担更大责任', en: 'to take on greater responsibility when needed' },
-  { keys: ['model'], term: 'mental model', zh: '心智模型 / 底层认知框架', en: 'an internal representation of how a system works' },
-  { keys: ['prompt'], term: 'prompt engineering', zh: '提示词工程', en: 'designing structured inputs to steer LLM outputs reliably' },
-  { keys: ['context'], term: 'context window', zh: '上下文窗口', en: 'the maximum amount of tokens a model can attend to at once' },
-  { keys: ['context'], term: 'context switching', zh: '上下文切换（注意力损耗）', en: 'the cognitive or CPU overhead of shifting between unrelated tasks' },
-  { keys: ['latency'], term: 'tail latency', zh: '长尾延迟（P95/P99）', en: 'the slowest percentile response times that hurt user experience' },
-  { keys: ['bottle', 'bottleneck'], term: 'bottleneck', zh: '性能瓶颈', en: 'the narrowest constraint limiting overall system throughput' },
-]
 
 function detectAccentLabel(audioUrl: string): string | undefined {
   const low = audioUrl.toLowerCase()
@@ -344,13 +285,14 @@ export function findRelatedIdiomsAndPhrases(
     }
   }
 
-  // 2. Built-in idioms/collocations bank
-  for (const item of BUILTIN_IDIOM_BANK) {
+  // 2. Unified MIT lexicon packs (single source of truth across Python & frontend)
+  for (const item of getBuiltinLexiconEntries()) {
     const itemLow = item.term.toLowerCase()
-    if (seen.has(itemLow)) continue
+    if (itemLow === low || seen.has(itemLow)) continue
+    const itemWords = itemLow.split(/\s+/)
     const hit =
-      item.keys.some((k) => k === low || (stem.length >= 3 && (k.includes(stem) || stem.includes(k)))) ||
-      itemLow.includes(low)
+      itemLow.includes(low) ||
+      (stem.length >= 3 && itemWords.some((w) => w === stem || w.startsWith(stem)))
     if (hit) {
       seen.add(itemLow)
       out.push({

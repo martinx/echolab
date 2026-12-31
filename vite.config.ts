@@ -1,7 +1,98 @@
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+
+const LEXICON_STOPWORDS = new Set([
+  'the', 'a', 'an', 'and', 'or', 'but', 'if', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
+  'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this',
+  'that', 'these', 'those', 'i', 'you', 'he', 'she', 'we', 'they', 'me', 'him', 'her', 'us',
+  'them', 'my', 'your', 'his', 'our', 'their', 'so', 'just', 'like', 'very', 'really',
+  'actually', 'basically', 'well', 'yeah', 'yes', 'no', 'not', 'then', 'than', 'more', 'some',
+  'any', 'all', 'one', 'two', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would',
+  'can', 'could', 'should', 'there', 'here', 'when', 'where', 'what', 'which', 'who', 'how',
+])
+
+interface StoredUserLexiconEntry {
+  term: string
+  category: 'idiom' | 'phrasal' | 'tech' | 'slang'
+  zh: string
+  en: string
+  source: 'ai' | 'user'
+  model?: string
+  seenCount: number
+  firstSeenVideo?: string
+  updatedAt: number
+  whyImportant?: string
+}
+
+function readLexiconState(cwd: string) {
+  const packsDir = path.resolve(cwd, 'lexicon/packs')
+  const userPath = path.resolve(cwd, 'lexicon/user-discovered.json')
+  const packs: Array<{ id: string; name: string; description: string; license: string; count: number }> = []
+  const builtinTerms = new Set<string>()
+
+  if (fs.existsSync(packsDir)) {
+    for (const file of fs.readdirSync(packsDir).filter((f) => f.endsWith('.json')).sort()) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(packsDir, file), 'utf-8')) as {
+          id?: string
+          name?: string
+          description?: string
+          license?: string
+          entries?: Array<{ term?: string }>
+        }
+        const entries = Array.isArray(raw.entries) ? raw.entries : []
+        let uniqueInPack = 0
+        for (const e of entries) {
+          const t = String(e?.term || '').trim().toLowerCase()
+          if (t && !builtinTerms.has(t)) {
+            builtinTerms.add(t)
+            uniqueInPack++
+          }
+        }
+        packs.push({
+          id: raw.id || file.replace(/\.json$/, ''),
+          name: raw.name || file,
+          description: raw.description || '',
+          license: raw.license || 'MIT',
+          count: uniqueInPack,
+        })
+      } catch {
+        // skip malformed pack
+      }
+    }
+  }
+
+  let userEntries: StoredUserLexiconEntry[] = []
+  if (fs.existsSync(userPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(userPath, 'utf-8')) as {
+        entries?: StoredUserLexiconEntry[]
+      }
+      if (Array.isArray(raw.entries)) userEntries = raw.entries
+    } catch {
+      userEntries = []
+    }
+  }
+
+  return { packs, builtinTerms, builtinCount: builtinTerms.size, userPath, userEntries }
+}
+
+function writeUserLexicon(userPath: string, entries: StoredUserLexiconEntry[]) {
+  fs.mkdirSync(path.dirname(userPath), { recursive: true })
+  const payload = {
+    id: 'user-discovered',
+    name: 'Local AI Auto-Discovered Lexicon',
+    description:
+      'Automatically accumulated by your local LLM while studying videos. Ignored by Git so upstream updates never conflict.',
+    entries,
+  }
+  const tmpPath = `${userPath}.tmp`
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8')
+  fs.renameSync(tmpPath, userPath)
+}
 
 function readJsonBody(req: NodeJS.ReadableStream): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -274,6 +365,179 @@ function localApiPlugin(): Plugin {
             error: `连接模型服务超时或失败（请确认 Ollama 正在运行）：${msg}`,
           })
         }
+      })
+
+      // 4. Local Extensible Lexicon API (Layer 1 packs/*.json + gitignored Layer 2 user-discovered.json)
+      server.middlewares.use('/api/lexicon/upsert', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        try {
+          const payload = (await readJsonBody(req)) as {
+            entries?: Array<{
+              term?: string
+              category?: string
+              zh?: string
+              en?: string
+              whyImportant?: string
+            }>
+            sourceText?: string
+            videoId?: string
+            model?: string
+          }
+          const incoming = Array.isArray(payload.entries) ? payload.entries : []
+          const sourceText = String(payload.sourceText || '')
+          const videoId = String(payload.videoId || '')
+          const model = String(payload.model || 'local-llm')
+
+          const state = readLexiconState(process.cwd())
+          const userMap = new Map<string, StoredUserLexiconEntry>()
+          state.userEntries.forEach((e) => userMap.set(e.term.toLowerCase(), e))
+
+          let added = 0
+          let updated = 0
+          let skipped = 0
+          const now = Date.now()
+
+          for (const raw of incoming) {
+            const cleaned = String(raw?.term || '')
+              .trim()
+              .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
+              .replace(/\s+/g, ' ')
+            const zh = String(raw?.zh || '').trim()
+            const en = String(raw?.en || '').trim()
+            const words = cleaned.toLowerCase().split(/\s+/).filter(Boolean)
+
+            const validLen = cleaned.length >= 3 && cleaned.length <= 42 && /[a-zA-Z]{2,}/.test(cleaned)
+            const validWords =
+              words.length >= 1 &&
+              words.length <= 5 &&
+              !words.every((w) => LEXICON_STOPWORDS.has(w)) &&
+              !(words.length === 1 && cleaned.length < 4)
+
+            let inSource = true
+            if (sourceText.trim()) {
+              const rx = new RegExp(`\\b${cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+              inSource = rx.test(sourceText)
+            }
+
+            const key = cleaned.toLowerCase()
+            if (!validLen || !validWords || !zh || !inSource || state.builtinTerms.has(key)) {
+              skipped++
+              continue
+            }
+
+            const rawCat = String(raw?.category || 'idiom').toLowerCase()
+            const category =
+              rawCat === 'idiom' || rawCat === 'phrasal' || rawCat === 'tech' || rawCat === 'slang'
+                ? rawCat
+                : 'idiom'
+
+            const existing = userMap.get(key)
+            if (existing) {
+              existing.seenCount = (existing.seenCount || 1) + 1
+              existing.updatedAt = now
+              if (!existing.en && en) existing.en = en
+              updated++
+            } else {
+              userMap.set(key, {
+                term: cleaned,
+                category,
+                zh,
+                en,
+                source: 'ai',
+                model,
+                seenCount: 1,
+                firstSeenVideo: videoId || undefined,
+                updatedAt: now,
+                whyImportant: raw?.whyImportant ? String(raw.whyImportant).trim() : undefined,
+              })
+              added++
+            }
+          }
+
+          const nextEntries = Array.from(userMap.values()).sort(
+            (a, b) => (b.seenCount || 1) - (a.seenCount || 1) || b.updatedAt - a.updatedAt
+          )
+          if (added > 0 || updated > 0) {
+            writeUserLexicon(state.userPath, nextEntries)
+          }
+          sendJson(res, 200, {
+            ok: true,
+            added,
+            updated,
+            skipped,
+            userCount: nextEntries.length,
+          })
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: String(e) })
+        }
+      })
+
+      server.middlewares.use('/api/lexicon/delete', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        try {
+          const payload = (await readJsonBody(req)) as { term?: string }
+          const key = String(payload.term || '').trim().toLowerCase()
+          const state = readLexiconState(process.cwd())
+          const nextEntries = state.userEntries.filter((e) => e.term.toLowerCase() !== key)
+          writeUserLexicon(state.userPath, nextEntries)
+          sendJson(res, 200, { ok: true, userCount: nextEntries.length })
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: String(e) })
+        }
+      })
+
+      server.middlewares.use('/api/lexicon/reindex', (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        const scriptPath = path.resolve(process.cwd(), 'scripts/reindex_datasets.py')
+        const pythonBin = process.env.PYTHON_BIN || 'python3'
+        const child = spawn(pythonBin, [scriptPath], { cwd: process.cwd() })
+        let out = ''
+        let err = ''
+        child.stdout.on('data', (d) => {
+          out += d.toString()
+        })
+        child.stderr.on('data', (d) => {
+          err += d.toString()
+        })
+        child.on('close', (code) => {
+          try {
+            const parsed = JSON.parse(out.trim())
+            sendJson(res, parsed.ok ? 200 : 500, parsed)
+          } catch {
+            sendJson(res, code === 0 ? 200 : 500, {
+              ok: false,
+              error: (err || out || '重扫索引失败').slice(-300),
+            })
+          }
+        })
+      })
+
+      server.middlewares.use('/api/lexicon', (req, res, next) => {
+        if (req.url && req.url !== '/' && req.url !== '') {
+          next()
+          return
+        }
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        const state = readLexiconState(process.cwd())
+        sendJson(res, 200, {
+          ok: true,
+          packs: state.packs,
+          builtinCount: state.builtinCount,
+          userCount: state.userEntries.length,
+          userEntries: state.userEntries,
+        })
       })
     },
   }

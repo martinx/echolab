@@ -50,6 +50,7 @@ import {
   saveCachedSliceIdioms,
 } from './utils/aiClient'
 import { lookupEnglishWord } from './utils/dictionary'
+import { upsertDiscoveredExpressions } from './utils/lexicon'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
 import {
   applySrsRating,
@@ -148,6 +149,7 @@ export function App() {
   const [builtinVideos, setBuiltinVideos] = useState<VideoMeta[]>([])
   const [customVideos, setCustomVideos] = useState<VideoMeta[]>(() => loadCustomVideosMeta())
   const [activeVideoId, setActiveVideoId] = useState<string>('')
+  const [reloadNonce, setReloadNonce] = useState<number>(0)
   const [dataset, setDataset] = useState<VideoDataset | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -288,7 +290,7 @@ export function App() {
         setLoading(false)
       })
       .catch(() => setLoading(false))
-  }, [activeVideoId])
+  }, [activeVideoId, reloadNonce])
 
   useEffect(() => {
     saveWordbook(wordbook)
@@ -406,15 +408,25 @@ export function App() {
 
     let cancelled = false
     setMiningSliceIdioms(true)
+    const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
     mineSliceIdiomsWithAi({
       settings,
-      sliceText: sliceSegments.map((s) => s.text).join(' '),
+      sliceText: slicePlainText,
       existingTerms: sliceExpressions.map((e) => e.term),
     })
       .then((items) => {
         if (cancelled) return
         saveCachedSliceIdioms(dataset.id, activeSlice.id, items)
         setAiSliceIdioms(items)
+        // Silently promote validated expressions into gitignored local user-discovered.json
+        if (items.length > 0) {
+          void upsertDiscoveredExpressions({
+            entries: items,
+            sourceText: slicePlainText,
+            videoId: dataset.id,
+            model: settings.aiModel,
+          })
+        }
       })
       .catch(() => {
         // Silent fallback on auto-mine; user can still click manual button to see error details
@@ -446,13 +458,25 @@ export function App() {
     setMiningSliceIdioms(true)
     setMiningSliceErr(null)
     try {
+      const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
       const items = await mineSliceIdiomsWithAi({
         settings,
-        sliceText: sliceSegments.map((s) => s.text).join(' '),
+        sliceText: slicePlainText,
         existingTerms: sliceExpressions.map((e) => e.term),
       })
       saveCachedSliceIdioms(dataset.id, activeSlice.id, items)
       setAiSliceIdioms(items)
+      if (items.length > 0) {
+        const prom = await upsertDiscoveredExpressions({
+          entries: items,
+          sourceText: slicePlainText,
+          videoId: dataset.id,
+          model: settings.aiModel,
+        })
+        if (prom.added > 0) {
+          showToast(`本机词库已自动沉淀 ${prom.added} 条新习语（共 ${prom.userCount} 条）`)
+        }
+      }
     } catch (e) {
       setMiningSliceErr(e instanceof Error ? e.message : String(e))
     } finally {
@@ -1605,6 +1629,15 @@ export function App() {
         onRenameGroup={handleRenameGroup}
         onDeleteGroup={handleDeleteGroup}
         onRestoreBackup={handleRestoreBackup}
+        onLexiconReindexed={() => {
+          fetch('/data/videos.json')
+            .then((r) => r.json())
+            .then((data: { videos?: VideoMeta[] }) => {
+              if (Array.isArray(data.videos)) setBuiltinVideos(data.videos)
+            })
+            .catch(() => {})
+          setReloadNonce((n) => n + 1)
+        }}
       />
     </div>
   )

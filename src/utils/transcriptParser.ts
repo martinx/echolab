@@ -1,33 +1,5 @@
 import type { ExpressionItem, Segment, Slice, VideoDataset, VideoMeta } from '../types'
-
-const BUILTIN_IDIOMS: Array<[string, 'idiom' | 'phrasal' | 'tech' | 'slang', string, string]> = [
-  ['choke point', 'idiom', '核心咽喉 / 必经瓶颈点', 'narrow point where all traffic passes'],
-  ['under the hood', 'idiom', '底层原理 / 内部实现', 'how a system works internally'],
-  ['trade-off', 'tech', '权衡取舍', 'giving up one benefit to gain another'],
-  ['in hindsight', 'idiom', '事后复盘来看', 'looking back after knowing the outcome'],
-  ['out of the box', 'idiom', '开箱即用', 'working immediately without extra setup'],
-  ['rabbit hole', 'idiom', '越挖越深的坑', 'complex side topic pulling you deeper'],
-  ['boil down to', 'phrasal', '归结为 / 核心就是', 'reduce to the essential point'],
-  ['figure out', 'phrasal', '搞明白 / 定位出', 'understand or solve through effort'],
-  ['end up', 'phrasal', '最终变成 / 结果落得', 'eventually reach an outcome'],
-  ['fall back to', 'phrasal', '降级回退到', 'switch to a backup path on failure'],
-  ['narrow down', 'phrasal', '缩小排查范围', 'reduce possibilities to find root cause'],
-  ['rule out', 'phrasal', '排除某个可能', 'confirm something is not the cause'],
-  ['walk through', 'phrasal', '逐步讲解 / 走一遍', 'explain step by step'],
-  ['spin up', 'phrasal', '快速拉起（实例/服务）', 'quickly launch a service or container'],
-  ['scale out', 'phrasal', '水平扩展', 'add more nodes to handle load'],
-  ['scale up', 'phrasal', '扩大规模 / 纵向扩容', 'increase capacity of a system'],
-  ['come up with', 'phrasal', '想出（方案/点子）', 'invent or produce a solution'],
-  ['break down', 'phrasal', '拆解 / 分解', 'divide into smaller parts'],
-  ['point out', 'phrasal', '指出 / 点明', 'draw attention to a specific fact'],
-  ['bottleneck', 'tech', '瓶颈', 'slowest part limiting overall throughput'],
-  ['edge case', 'tech', '边界场景', 'unusual or extreme input condition'],
-  ['idempotent', 'tech', '幂等（重复执行结果一致）', 'safe to retry without duplicate side effects'],
-  ['throughput', 'tech', '吞吐量', 'volume of work handled per unit time'],
-  ['latency', 'tech', '延迟', 'time taken to respond to a request'],
-  ['backpressure', 'tech', '背压（下游反压限速）', 'signaling upstream to slow down'],
-  ['split-brain', 'tech', '脑裂', 'two nodes both thinking they are leader'],
-]
+import { getBuiltinLexiconEntries } from './lexicon'
 
 function parseTimestampToSec(raw: string): number {
   const clean = raw.trim().replace(',', '.').split('.')[0]
@@ -213,14 +185,14 @@ export function buildCustomDataset(params: {
     expressions: [],
   }))
 
-  // Match expressions
+  // Match expressions from unified MIT lexicon packs
   const exprMap = new Map<string, ExpressionItem>()
-  const compiled = BUILTIN_IDIOMS.map(([term, category, zh, en]) => ({
-    term,
-    category,
-    zh,
-    en,
-    rx: new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'),
+  const compiled = getBuiltinLexiconEntries().map((entry) => ({
+    term: entry.term,
+    category: entry.category,
+    zh: entry.zh,
+    en: entry.en,
+    rx: new RegExp(`\\b${entry.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'),
   }))
 
   for (const seg of segments) {

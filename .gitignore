@@ -3,9 +3,12 @@ node_modules/
 dist/
 .vite/
 
-# Local user-imported video transcripts (keep catalog & sample clean)
+# Local user-imported video transcripts (keep catalog clean)
 public/data/*.json
 !public/data/videos.json
+
+# Local LLM auto-discovered lexicon (grows privately, never conflicts with upstream git pull)
+lexicon/user-discovered.json
 
 # Python artifacts
 __pycache__/

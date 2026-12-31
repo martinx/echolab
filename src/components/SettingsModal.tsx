@@ -1,7 +1,13 @@
-import { useState } from 'react'
-import { Bot, Download, Loader2, Plus, RefreshCw, RotateCcw, Settings, Trash2, Upload, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Bot, Database, Download, Loader2, Plus, RefreshCw, RotateCcw, Settings, Trash2, Upload, X } from 'lucide-react'
 import type { AppSettings, CustomWordGroup, WordbookEntry } from '../types'
 import { fetchAvailableAiModels, type AiModelInfo } from '../utils/aiClient'
+import {
+  deleteUserLexiconEntry,
+  fetchLexiconStatus,
+  triggerReindexDatasets,
+  type LexiconStatusPayload,
+} from '../utils/lexicon'
 import { DEFAULT_SETTINGS, GROUP_COLORS } from '../utils/storage'
 import { YOUTUBE_SPEED_OPTIONS } from '../utils/playbackRate'
 
@@ -22,6 +28,7 @@ interface Props {
     wordbook?: WordbookEntry[]
     completedSlices?: Record<string, boolean>
   }) => void
+  onLexiconReindexed?: () => void
 }
 
 type SettingsTab = 'playback' | 'ai' | 'groups' | 'import' | 'backup'
@@ -38,6 +45,7 @@ export function SettingsModal({
   onRenameGroup,
   onDeleteGroup,
   onRestoreBackup,
+  onLexiconReindexed,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>('playback')
   const [newGroupName, setNewGroupName] = useState('')
@@ -46,8 +54,53 @@ export function SettingsModal({
   const [aiModels, setAiModels] = useState<AiModelInfo[]>([])
   const [aiCheckBusy, setAiCheckBusy] = useState(false)
   const [aiCheckMsg, setAiCheckMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [lexiconState, setLexiconState] = useState<LexiconStatusPayload | null>(null)
+  const [reindexBusy, setReindexBusy] = useState(false)
+  const [lexiconMsg, setLexiconMsg] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (open && tab === 'ai') {
+      fetchLexiconStatus().then(setLexiconState)
+    }
+  }, [open, tab])
 
   if (!open) return null
+
+  function handleExportUserLexicon() {
+    if (!lexiconState) return
+    const payload = {
+      id: 'community-custom-pack',
+      name: 'My EchoLab AI-Discovered Idioms',
+      description: 'Exported from EchoLab local AI lexicon',
+      license: 'MIT',
+      entries: lexiconState.userEntries.map(({ term, category, zh, en }) => ({
+        term,
+        category,
+        zh,
+        en,
+      })),
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `echolab-lexicon-pack-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  async function handleReindexVideos() {
+    setReindexBusy(true)
+    setLexiconMsg(null)
+    const res = await triggerReindexDatasets()
+    setReindexBusy(false)
+    if (res.ok) {
+      setLexiconMsg(res.summary || '已完成全量视频习语重扫！')
+      onLexiconReindexed?.()
+    } else {
+      setLexiconMsg(res.error || '重扫失败')
+    }
+  }
 
   function update<K extends keyof AppSettings>(key: K, val: AppSettings[K]) {
     onChangeSettings({ ...settings, [key]: val })
@@ -464,6 +517,71 @@ export function SettingsModal({
               <div className="muted-sm">
                 提示：M3 24GB 甜点首选 <strong>qwen3.5:9b</strong>（约 6GB，速度比 14B 快 30–50%，已内置关闭多余思考耗时）；在终端运行{' '}
                 <code>ollama pull qwen3.5:9b</code> 后点上方「检测本机模型」即可一键切换。
+              </div>
+
+              {/* Layered Extensible Lexicon Status & Reindex */}
+              <div className="lexicon-panel">
+                <div className="lexicon-panel-head">
+                  <strong>
+                    <Database size={13} className="inline-icon" /> 可扩展习语词库（分层隔离 · 零 Git 冲突）
+                  </strong>
+                  <span className="muted-sm">
+                    基础包 {lexiconState?.builtinCount ?? '—'} 条 · 本地 AI 成长 {lexiconState?.userCount ?? 0} 条
+                  </span>
+                </div>
+
+                <div className="muted-sm">
+                  基础包（<code>lexicon/packs/*.json</code>）随主仓库定期更新；本地 LLM 挖出的新习语自动沉淀到{' '}
+                  <code>lexicon/user-discovered.json</code>（默认不进 Git），更新主库时永不覆盖你的积累。
+                </div>
+
+                <div className="rec-actions-grid">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-grid"
+                    disabled={reindexBusy}
+                    onClick={() => void handleReindexVideos()}
+                  >
+                    {reindexBusy ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+                    用最新词库重扫已导入视频
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-grid"
+                    disabled={!lexiconState || lexiconState.userCount === 0}
+                    onClick={handleExportUserLexicon}
+                  >
+                    <Download size={13} /> 导出成长词库 Pack JSON
+                  </button>
+                </div>
+
+                {lexiconMsg && <div className="toast-ok">{lexiconMsg}</div>}
+
+                {lexiconState && lexiconState.userEntries.length > 0 && (
+                  <div className="user-lex-list">
+                    {lexiconState.userEntries.slice(0, 20).map((entry) => (
+                      <div key={entry.term} className="user-lex-row">
+                        <div className="user-lex-info">
+                          <strong>{entry.term}</strong>
+                          <span className="muted-sm">
+                            {entry.zh} · {entry.model || 'AI'} · ×{entry.seenCount || 1}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="从本地成长词库移除"
+                          onClick={async () => {
+                            const ok = await deleteUserLexiconEntry(entry.term)
+                            if (ok) fetchLexiconStatus().then(setLexiconState)
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
