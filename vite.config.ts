@@ -182,7 +182,7 @@ function localApiPlugin(): Plugin {
           const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
 
           const ctrl = new AbortController()
-          const timer = setTimeout(() => ctrl.abort(), 65000)
+          const timer = setTimeout(() => ctrl.abort(), 120000)
 
           // For local Ollama Qwen3 / Qwen3.5 thinking models, use native /api/chat with `think: false`
           // so structured JSON responses stay fast (1-3s) instead of burning tokens in hidden reasoning.

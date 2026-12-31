@@ -1,0 +1,1401 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EchoLab — Local-First English Listening, Shadowing & Local LLM Studio</title>
+    <meta
+      name="description"
+      content="Open-source local-first English listening, shadowing & speaking studio powered by YouTube transcripts, context-cloze SRS flashcards, and local Ollama / OpenAI-compatible LLMs."
+    />
+    <meta property="og:title" content="EchoLab — Local-First Tech Listening & Shadowing Studio" />
+    <meta
+      property="og:description"
+      content="Turn any YouTube tech talk into active listening slices, local LLM idiom deep-dives, A/B voice shadowing, and context-cloze flashcards."
+    />
+    <meta property="og:image" content="./assets/ai-deep-dive.png" />
+    <meta property="og:type" content="website" />
+    <style>
+      :root {
+        --bg: #070c18;
+        --bg-soft: #0c1324;
+        --panel: #11192e;
+        --panel-2: #17223b;
+        --border: rgba(148, 163, 184, 0.16);
+        --border-strong: rgba(56, 189, 248, 0.38);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --purple: #a78bfa;
+        --green: #34d399;
+        --amber: #fbbf24;
+        --rose: #fb7185;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background:
+          radial-gradient(900px 520px at 18% -8%, rgba(56, 189, 248, 0.14), transparent 60%),
+          radial-gradient(840px 480px at 86% 2%, rgba(167, 139, 250, 0.13), transparent 58%),
+          var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Segoe UI", Roboto, sans-serif;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      .container {
+        width: min(1160px, 92vw);
+        margin: 0 auto;
+      }
+
+      /* Navbar */
+      .nav {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        backdrop-filter: blur(14px);
+        background: rgba(7, 12, 24, 0.78);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 64px;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 800;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+
+      .brand-mark {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(135deg, #0284c7, #7c3aed);
+        color: #fff;
+        font-size: 15px;
+        box-shadow: 0 6px 20px rgba(56, 189, 248, 0.25);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .nav-links a:hover {
+        color: var(--text);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .lang-btn {
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-color 0.15s, background 0.15s;
+      }
+
+      .lang-btn:hover {
+        border-color: var(--accent);
+        background: var(--panel-2);
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        border-radius: 10px;
+        padding: 10px 18px;
+        font-size: 14px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        cursor: pointer;
+        transition: transform 0.14s, border-color 0.14s, background 0.14s, box-shadow 0.14s;
+      }
+
+      .btn:hover {
+        transform: translateY(-1px);
+        border-color: #64748b;
+      }
+
+      .btn-primary {
+        background: linear-gradient(135deg, #0284c7, #2563eb);
+        border-color: rgba(56, 189, 248, 0.65);
+        color: #fff;
+        box-shadow: 0 10px 28px rgba(2, 132, 199, 0.32);
+      }
+
+      .btn-primary:hover {
+        border-color: var(--accent);
+        box-shadow: 0 12px 32px rgba(56, 189, 248, 0.42);
+      }
+
+      .btn-sm {
+        padding: 7px 13px;
+        font-size: 13px;
+      }
+
+      /* Hero */
+      .hero {
+        padding: 76px 0 56px;
+        text-align: center;
+      }
+
+      .pill-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.1);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        color: #7dd3fc;
+        font-size: 12.5px;
+        font-weight: 600;
+        margin-bottom: 22px;
+      }
+
+      .dot-live {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+        box-shadow: 0 0 10px var(--green);
+      }
+
+      h1 {
+        margin: 0 auto 18px;
+        max-width: 880px;
+        font-size: clamp(34px, 5vw, 56px);
+        line-height: 1.13;
+        letter-spacing: -0.03em;
+        font-weight: 800;
+      }
+
+      .grad-text {
+        background: linear-gradient(120deg, #38bdf8 10%, #a78bfa 55%, #34d399 95%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .hero-sub {
+        margin: 0 auto 30px;
+        max-width: 720px;
+        font-size: clamp(15.5px, 2vw, 18.5px);
+        color: var(--muted);
+        line-height: 1.65;
+      }
+
+      .hero-cta {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+
+      .clone-bar {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        padding: 9px 14px;
+        border-radius: 10px;
+        background: var(--bg-soft);
+        border: 1px solid var(--border);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12.5px;
+        color: #cbd5e1;
+        margin-bottom: 44px;
+        max-width: 100%;
+        overflow-x: auto;
+      }
+
+      .copy-btn {
+        border: 1px solid var(--border);
+        background: var(--panel-2);
+        color: var(--accent);
+        border-radius: 6px;
+        padding: 3px 9px;
+        font-size: 11.5px;
+        font-family: inherit;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .copy-btn:hover {
+        border-color: var(--accent);
+      }
+
+      /* Window Frame */
+      .window-frame {
+        border-radius: 16px;
+        overflow: hidden;
+        background: var(--panel);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        box-shadow:
+          0 32px 90px rgba(0, 0, 0, 0.65),
+          0 0 0 1px rgba(56, 189, 248, 0.08);
+        text-align: left;
+      }
+
+      .window-chrome {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: #0d1425;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .window-dots {
+        display: flex;
+        gap: 7px;
+      }
+
+      .window-dots span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+
+      .window-dots span:nth-child(1) { background: #ef4444; }
+      .window-dots span:nth-child(2) { background: #f59e0b; }
+      .window-dots span:nth-child(3) { background: #10b981; }
+
+      .window-url {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11.5px;
+        color: var(--muted);
+        background: rgba(15, 23, 42, 0.9);
+        padding: 3px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+      }
+
+      .window-frame img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      /* Sections */
+      section {
+        padding: 72px 0;
+      }
+
+      .section-head {
+        text-align: center;
+        max-width: 720px;
+        margin: 0 auto 44px;
+      }
+
+      .eyebrow {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: var(--accent);
+        margin-bottom: 10px;
+      }
+
+      h2 {
+        margin: 0 0 12px;
+        font-size: clamp(26px, 3.4vw, 38px);
+        line-height: 1.2;
+        letter-spacing: -0.025em;
+      }
+
+      .section-desc {
+        margin: 0;
+        color: var(--muted);
+        font-size: 15.5px;
+      }
+
+      /* Problem / Purpose Grid */
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px;
+      }
+
+      .grid-4 {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        background: linear-gradient(180deg, rgba(23, 34, 59, 0.72), rgba(17, 25, 46, 0.92));
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 22px;
+        transition: border-color 0.18s, transform 0.18s;
+      }
+
+      .card:hover {
+        border-color: var(--border-strong);
+        transform: translateY(-2px);
+      }
+
+      .card-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        display: grid;
+        place-items: center;
+        font-size: 19px;
+        margin-bottom: 14px;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.25);
+      }
+
+      .card-icon.purple {
+        background: rgba(167, 139, 250, 0.14);
+        border-color: rgba(167, 139, 250, 0.3);
+      }
+
+      .card-icon.green {
+        background: rgba(52, 211, 153, 0.14);
+        border-color: rgba(52, 211, 153, 0.3);
+      }
+
+      .card-icon.amber {
+        background: rgba(251, 191, 36, 0.14);
+        border-color: rgba(251, 191, 36, 0.3);
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        line-height: 1.35;
+      }
+
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .pain-tag {
+        display: inline-block;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--rose);
+        background: rgba(251, 113, 133, 0.12);
+        border: 1px solid rgba(251, 113, 133, 0.25);
+        padding: 2px 9px;
+        border-radius: 999px;
+        margin-bottom: 10px;
+      }
+
+      .solve-line {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px dashed var(--border);
+        color: #a7f3d0;
+        font-size: 13.5px;
+        font-weight: 500;
+      }
+
+      /* Interactive Screenshot Switcher */
+      .showcase-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 24px;
+      }
+
+      .showcase-tab {
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--muted);
+        padding: 9px 16px;
+        border-radius: 999px;
+        font-size: 13.5px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s;
+      }
+
+      .showcase-tab:hover {
+        color: var(--text);
+        border-color: #475569;
+      }
+
+      .showcase-tab.active {
+        background: rgba(56, 189, 248, 0.16);
+        border-color: var(--accent);
+        color: #7dd3fc;
+      }
+
+      .showcase-caption {
+        margin-top: 16px;
+        padding: 16px 20px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      .showcase-caption strong {
+        font-size: 15px;
+        color: var(--text);
+        display: block;
+        margin-bottom: 2px;
+      }
+
+      .showcase-caption span {
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+
+      /* 4-Step Loop */
+      .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        color: var(--accent);
+        font-weight: 800;
+        font-size: 13px;
+        margin-bottom: 12px;
+      }
+
+      /* Model Comparison Table */
+      .table-wrap {
+        overflow-x: auto;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+
+      th, td {
+        padding: 14px 16px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+
+      th {
+        background: rgba(15, 23, 42, 0.85);
+        color: #cbd5e1;
+        font-size: 12.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12.5px;
+        background: rgba(15, 23, 42, 0.9);
+        border: 1px solid var(--border);
+        padding: 2px 6px;
+        border-radius: 5px;
+        color: #7dd3fc;
+      }
+
+      /* Quick Start Terminal */
+      .terminal {
+        border-radius: 14px;
+        overflow: hidden;
+        background: #0a101f;
+        border: 1px solid var(--border);
+      }
+
+      .terminal-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 14px;
+        background: #10182d;
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      pre {
+        margin: 0;
+        padding: 18px 20px;
+        overflow-x: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        line-height: 1.7;
+        color: #e2e8f0;
+      }
+
+      .cmt { color: #64748b; }
+      .cmd { color: #7dd3fc; }
+
+      /* Shortcuts */
+      .kbd-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .kbd-card {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        font-size: 13px;
+      }
+
+      kbd {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: #0f172a;
+        border: 1px solid #334155;
+        color: var(--accent);
+        white-space: nowrap;
+      }
+
+      /* CTA Banner */
+      .cta-box {
+        text-align: center;
+        padding: 52px 28px;
+        border-radius: 20px;
+        background:
+          radial-gradient(500px 220px at 50% 0%, rgba(56, 189, 248, 0.2), transparent 70%),
+          linear-gradient(180deg, #131d36, #0d1426);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+      }
+
+      .cta-box h2 {
+        margin-bottom: 12px;
+      }
+
+      .cta-box p {
+        color: var(--muted);
+        max-width: 600px;
+        margin: 0 auto 24px;
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 30px 0 46px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .footer-inner {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      .footer-links {
+        display: flex;
+        gap: 18px;
+      }
+
+      .footer-links a:hover {
+        color: var(--text);
+      }
+
+      /* Bilingual visibility */
+      [data-lang="zh"] { display: none; }
+      body.lang-zh [data-lang="en"] { display: none; }
+      body.lang-zh [data-lang="zh"] { display: initial; }
+      body.lang-zh .block-zh[data-lang="zh"] { display: block; }
+      body.lang-zh .flex-zh[data-lang="zh"] { display: flex; }
+
+      @media (max-width: 960px) {
+        .grid-3, .grid-4, .kbd-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .nav-links {
+          display: none;
+        }
+      }
+
+      @media (max-width: 640px) {
+        .grid-2, .grid-3, .grid-4, .kbd-grid {
+          grid-template-columns: 1fr;
+        }
+        .hero {
+          padding-top: 48px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Navbar -->
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="#" class="brand">
+          <span class="brand-mark">🎧</span>
+          <span>EchoLab</span>
+        </a>
+
+        <nav class="nav-links">
+          <a href="#why">
+            <span data-lang="en">Why EchoLab</span>
+            <span data-lang="zh">为什么做它</span>
+          </a>
+          <a href="#tour">
+            <span data-lang="en">Screenshots</span>
+            <span data-lang="zh">实景截图</span>
+          </a>
+          <a href="#features">
+            <span data-lang="en">Features</span>
+            <span data-lang="zh">核心特性</span>
+          </a>
+          <a href="#models">
+            <span data-lang="en">Local LLMs</span>
+            <span data-lang="zh">本地大模型</span>
+          </a>
+          <a href="#quickstart">
+            <span data-lang="en">Quick Start</span>
+            <span data-lang="zh">快速开始</span>
+          </a>
+        </nav>
+
+        <div class="nav-actions">
+          <button id="langToggle" class="lang-btn" type="button">中文 / EN</button>
+          <a
+            class="btn btn-primary btn-sm"
+            href="https://github.com/martinx/echolab"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub ★
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="pill-badge">
+          <span class="dot-live"></span>
+          <span data-lang="en">MIT Open Source · Local-First · Ollama &amp; OpenAI-Compatible</span>
+          <span data-lang="zh">MIT 开源 · 纯本地隐私优先 · 深度集成 Ollama 本地大模型</span>
+        </div>
+
+        <h1>
+          <span data-lang="en">
+            Turn YouTube Tech Talks into <span class="grad-text">Active Listening &amp; Spoken Fluency</span>
+          </span>
+          <span data-lang="zh">
+            把 YouTube 技术播客变成你的 <span class="grad-text">AI 英语精听与口语私教工作台</span>
+          </span>
+        </h1>
+
+        <p class="hero-sub">
+          <span data-lang="en">
+            EchoLab is a local-first listening, shadowing, and speaking studio built for engineers.
+            Paste any YouTube link to slice talks into focused drills, uncover hidden native idioms with your local LLM, shadow sentence-by-sentence, and review with context-cloze flashcards.
+          </span>
+          <span data-lang="zh">
+            专为开发者与技术从业者打造的本地优先英语精听工作台。只需粘贴任意 YouTube 链接，自动切分精听片段、调用本机 Ollama 模型结合原句精讲习语与工程隐喻、AB 对比跟读录音与自由复述润色，彻底告别“听着飘过去、开口卡壳”。
+          </span>
+        </p>
+
+        <div class="hero-cta">
+          <a href="#quickstart" class="btn btn-primary">
+            <span data-lang="en">Start in 60 Seconds</span>
+            <span data-lang="zh">60 秒本地启动</span>
+          </a>
+          <a
+            href="https://github.com/martinx/echolab"
+            target="_blank"
+            rel="noreferrer"
+            class="btn"
+          >
+            <span data-lang="en">View Source on GitHub</span>
+            <span data-lang="zh">查看 GitHub 源码</span>
+          </a>
+          <a href="#tour" class="btn">
+            <span data-lang="en">Explore Screenshots</span>
+            <span data-lang="zh">查看产品实景</span>
+          </a>
+        </div>
+
+        <div class="clone-bar">
+          <span id="cloneCmd">git clone https://github.com/martinx/echolab.git &amp;&amp; cd echolab &amp;&amp; bun install &amp;&amp; bun run dev</span>
+          <button id="copyCloneBtn" class="copy-btn" type="button">Copy</button>
+        </div>
+
+        <div class="window-frame">
+          <div class="window-chrome">
+            <div class="window-dots"><span></span><span></span><span></span></div>
+            <div class="window-url">localhost:5175 — EchoLab Tech Listening &amp; Shadowing Studio</div>
+            <div style="width: 44px;"></div>
+          </div>
+          <img
+            src="./assets/ai-deep-dive.png"
+            alt="EchoLab three-column studio with local LLM AI deep-dive and auto-mined idioms"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Why EchoLab -->
+    <section id="why">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Purpose &amp; Philosophy</span>
+            <span data-lang="zh">设计初衷</span>
+          </span>
+          <h2>
+            <span data-lang="en">Built to Fix the 3 Real Bottlenecks of Non-Native Engineers</span>
+            <span data-lang="zh">直击非母语工程师听说的 3 个真实痛点</span>
+          </h2>
+          <p class="section-desc">
+            <span data-lang="en">
+              You can read English docs fluently—yet fast real-world technical discussions still feel blurry, idioms fly by, and speaking lags behind thinking.
+            </span>
+            <span data-lang="zh">
+              看英文文档毫无压力，但一到真实技术讨论与播客对话，就发现单词连成一片、母语习语听不懂、开口要先在脑子里中译英？EchoLab 为这三个问题而生。
+            </span>
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="pain-tag">
+              <span data-lang="en">Pain #1 · Passive Drift</span>
+              <span data-lang="zh">痛点 1 · 一直放却没过脑</span>
+            </span>
+            <h3>
+              <span data-lang="en">3-hour podcasts float right past your ears</span>
+              <span data-lang="zh">泛听两小时，合上视频啥也没记住</span>
+            </h3>
+            <p>
+              <span data-lang="en">
+                Leaving subtitles on turns listening into reading; turning them off for an hour causes burnout.
+              </span>
+              <span data-lang="zh">
+                一直开字幕变成练阅读，一直关字幕听半小时直接大脑宕机，缺乏“可消化的小切分 + 盲听校验”节奏。
+              </span>
+            </p>
+            <div class="solve-line">
+              <span data-lang="en">✓ EchoLab: Live configurable slices (0.5–30 min), blind-listening blur mask (M), per-sentence peek, and single-sentence loop (L).</span>
+              <span data-lang="zh">✓ EchoLab 解法：实时可调切分时长（默认 2 分钟）+ 盲听遮罩（M）+ 单句偷看 + 单句循环（L）。</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <span class="pain-tag">
+              <span data-lang="en">Pain #2 · Literal Translation Lag</span>
+              <span data-lang="zh">痛点 2 · 词典不懂语境与习语</span>
+            </span>
+            <h3>
+              <span data-lang="en">Dictionaries miss idioms &amp; engineering metaphors</span>
+              <span data-lang="zh">每个单词都认识，连在一起不知道老外在说啥</span>
+            </h3>
+            <p>
+              <span data-lang="en">
+                Looking up “harness”, “baked in”, or “zoom out” in a generic dictionary misses the real mental picture native engineers intend.
+              </span>
+              <span data-lang="zh">
+                普通词典只会告诉你 harness 是“马具”，却讲不清软件工程里的“运行脚手架”，更抓不出母语者随口带过的习语。
+              </span>
+            </p>
+            <div class="solve-line">
+              <span data-lang="en">✓ EchoLab: Local LLM explains words inside their exact sentence with metaphor bridges, auto-mines hidden idioms, and supports English-Only mode.</span>
+              <span data-lang="zh">✓ EchoLab 解法：本机大模型结合当前原句做画面联想精讲 + 自动挖掘本段隐藏习语 + 支持纯英文直觉模式。</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <span class="pain-tag">
+              <span data-lang="en">Pain #3 · Input Without Output</span>
+              <span data-lang="zh">痛点 3 · 听懂了依然张不开嘴</span>
+            </span>
+            <h3>
+              <span data-lang="en">No tight loop from hearing to speaking naturally</span>
+              <span data-lang="zh">缺少从“听清”到“说地道”的即时反馈闭环</span>
+            </h3>
+            <p>
+              <span data-lang="en">
+                Listening apps stop at subtitles, while isolated flashcard decks strip away real audio and technical context.
+              </span>
+              <span data-lang="zh">
+                传统工具停留在看字幕，背词软件又把单词剥离出原声语境；练口语时没人指出你的中式表达该如何改写。
+              </span>
+            </p>
+            <div class="solve-line">
+              <span data-lang="en">✓ EchoLab: A/B voice shadowing, Free-Retell AI Native Rewrite coach, and context-cloze SRS flashcards linked to exact YouTube timestamps.</span>
+              <span data-lang="zh">✓ EchoLab 解法：原声/自录 AB 对比 + 自由复述 AI 润色教练 + 关联原声时间戳的语境挖空闪卡。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Screenshots Tour -->
+    <section id="tour">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Visual Tour</span>
+            <span data-lang="zh">界面实景预览</span>
+          </span>
+          <h2>
+            <span data-lang="en">See EchoLab in Action</span>
+            <span data-lang="zh">所见即所得：真实界面与功能一览</span>
+          </h2>
+          <p class="section-desc">
+            <span data-lang="en">
+              Switch tabs below to inspect every workspace view captured directly from a live local session.
+            </span>
+            <span data-lang="zh">
+              点击下方标签切换查看真实运行截图，第一眼看清 EchoLab 的全部工作流。
+            </span>
+          </p>
+        </div>
+
+        <div class="showcase-tabs" role="tablist">
+          <button class="showcase-tab active" data-shot="ai" type="button">
+            <span data-lang="en">1. Local AI Deep-Dive &amp; Auto Idiom Mining</span>
+            <span data-lang="zh">1. 本机 AI 原句精讲 + 自动挖习语</span>
+          </button>
+          <button class="showcase-tab" data-shot="studio" type="button">
+            <span data-lang="en">2. 3-Column Listening &amp; Click-Any-Word</span>
+            <span data-lang="zh">2. 三栏精听工作台 + 点词一键入本</span>
+          </button>
+          <button class="showcase-tab" data-shot="library" type="button">
+            <span data-lang="en">3. ⌘K Video Library &amp; 1-Click Import</span>
+            <span data-lang="zh">3. ⌘K 视频素材库 &amp; 一键导入</span>
+          </button>
+          <button class="showcase-tab" data-shot="settings" type="button">
+            <span data-lang="en">4. Local Ollama &amp; Cloud API Settings</span>
+            <span data-lang="zh">4. 本机 Ollama / 云端模型设置</span>
+          </button>
+        </div>
+
+        <div class="window-frame">
+          <div class="window-chrome">
+            <div class="window-dots"><span></span><span></span><span></span></div>
+            <div class="window-url" id="shotUrl">localhost:5175 — AI Deep-Dive (qwen3.5:9b · Cached)</div>
+            <div style="width: 44px;"></div>
+          </div>
+          <img id="shotImg" src="./assets/ai-deep-dive.png" alt="EchoLab feature preview" />
+        </div>
+
+        <div class="showcase-caption">
+          <div>
+            <strong id="shotTitle">Local LLM Contextual Deep-Dive + Auto-Mined Slice Idioms</strong>
+            <span id="shotDesc">
+              Auto-discovers hidden idioms (✦ emotional rollercoaster, existential threat) and explains each term inside its exact sentence using local qwen3.5:9b—cached locally for 0ms repeat access.
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Grid -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Complete Capabilities</span>
+            <span data-lang="zh">完整功能矩阵</span>
+          </span>
+          <h2>
+            <span data-lang="en">Everything You Need in One Local Studio</span>
+            <span data-lang="zh">一整套为深度精听与口语输出打磨的工具链</span>
+          </h2>
+        </div>
+
+        <div class="grid-4">
+          <div class="card">
+            <div class="card-icon">🎬</div>
+            <h3>
+              <span data-lang="en">1-Input YouTube Auto-Import</span>
+              <span data-lang="zh">一键粘贴链接自动导入</span>
+            </h3>
+            <p>
+              <span data-lang="en">Paste any URL or 11-char ID to fetch metadata, English subtitles, accent/topic tags, slices, and idioms automatically—plus manual .vtt/.srt fallback.</span>
+              <span data-lang="zh">只需 YouTube 链接或 11 位 ID，自动拉取元数据、英文字幕、口音与主题标签并建立索引；同时支持手动粘贴/上传 .vtt/.srt。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon">⏱️</div>
+            <h3>
+              <span data-lang="en">Live Configurable Slicing</span>
+              <span data-lang="zh">实时可调切分时长</span>
+            </h3>
+            <p>
+              <span data-lang="en">Adjust slice duration from 0.5 to 30 minutes in Settings and re-slice any loaded video instantaneously while keeping your active sentence in view.</span>
+              <span data-lang="zh">在设置中自由配置 0.5–30 分钟切分长度，当前已打开的视频瞬间重新切分并保持定位，无需重新导入。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon purple">🤖</div>
+            <h3>
+              <span data-lang="en">5-Tab Inspector &amp; AI Deep-Dive</span>
+              <span data-lang="zh">5-Tab 解析与 AI 原句精讲</span>
+            </h3>
+            <p>
+              <span data-lang="en">Contexts, Local AI Deep-Dive (metaphor bridge + native alternatives), Multi-POS Meanings, Idioms &amp; Collocations, and Pronunciation/Linking tips.</span>
+              <span data-lang="zh">语境直跳、AI 精讲（画面联想 + 地道替换句）、全词性释义、习语语块与近反义词、音标连读提示与外部词典一站搞定。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon purple">✨</div>
+            <h3>
+              <span data-lang="en">Auto Hidden Idiom Mining</span>
+              <span data-lang="zh">空白切分自动 AI 挖习语</span>
+            </h3>
+            <p>
+              <span data-lang="en">Sparse slices automatically trigger local LLM scanning to surface idioms, phrasal verbs, and tech slang missed by static regex lexicons.</span>
+              <span data-lang="zh">切入静态命中较少的片段时，本机模型自动扫出母语者随口带过的隐蔽习语与工程黑话，缓存后秒开。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon green">🎙️</div>
+            <h3>
+              <span data-lang="en">A/B Shadowing &amp; Diff</span>
+              <span data-lang="zh">跟读录音与 AB 对比</span>
+            </h3>
+            <p>
+              <span data-lang="en">Press V to record, compare Original → Your Voice back-to-back with configurable pause gap, and view word-level Web Speech clarity diff.</span>
+              <span data-lang="zh">按 V 一键录音，支持原声→自录自动衔接对比与逐词识别 Diff，精准定位吞音、漏词和重音偏差。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon green">🗣️</div>
+            <h3>
+              <span data-lang="en">Free-Retell AI Speaking Coach</span>
+              <span data-lang="zh">自由复述 AI 工程师润色</span>
+            </h3>
+            <p>
+              <span data-lang="en">Summarize a slice in your own words; get naturalness scoring, stiff-phrasing fixes, and a Native Engineer Rewrite with one-click TTS playback.</span>
+              <span data-lang="zh">用自己的英语口述总结当前段落，本机模型诊断中式表达并给出保留原意的 Native Rewrite 供你二次跟读。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon amber">🃏</div>
+            <h3>
+              <span data-lang="en">Context-Cloze SRS Flashcards</span>
+              <span data-lang="zh">语境挖空 SRS 闪卡复习</span>
+            </h3>
+            <p>
+              <span data-lang="en">Unlimited custom wordbook groups with color tags. Review cards hide the target term inside the exact podcast sentence with one-click audio replay.</span>
+              <span data-lang="zh">词本分类完全自定义不限数量；闪卡复习直接在原视频真实语境中挖空回听原声，按艾宾浩斯间隔调度复习。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon amber">🔒</div>
+            <h3>
+              <span data-lang="en">100% Local-First &amp; Private</span>
+              <span data-lang="zh">100% 本地隐私与零订阅</span>
+            </h3>
+            <p>
+              <span data-lang="en">Zero cloud accounts, zero telemetry, zero monthly fees. Wordbook, SRS progress, AI caches, and JSON backups stay completely on your machine.</span>
+              <span data-lang="zh">无需注册、零数据上报、零月费订阅。词本、进度、AI 缓存与完整 JSON 备份全部掌握在你自己电脑里。</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4-Step Learning Loop -->
+    <section>
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Recommended Workflow</span>
+            <span data-lang="zh">推荐精听闭环</span>
+          </span>
+          <h2>
+            <span data-lang="en">A 15-Minute Daily Drill That Actually Compounds</span>
+            <span data-lang="zh">每天 15 分钟吃透一个 2 分钟切分的 4 步法</span>
+          </h2>
+        </div>
+
+        <div class="grid-4">
+          <div class="card">
+            <div class="step-num">1</div>
+            <h3>
+              <span data-lang="en">Blind Listen First (M)</span>
+              <span data-lang="zh">先盲听 1 遍（M）</span>
+            </h3>
+            <p>
+              <span data-lang="en">Blur subtitles and play the full 2-minute slice at 0.75x–1.0x to train raw ear parsing before reading.</span>
+              <span data-lang="zh">开启盲听遮罩，用 0.75x–1.0x 完整听一遍 2 分钟切分，逼耳朵直接抓意群和主干。</span>
+            </p>
+          </div>
+          <div class="card">
+            <div class="step-num">2</div>
+            <h3>
+              <span data-lang="en">Click Words &amp; AI Deep-Dive</span>
+              <span data-lang="zh">点词入本 + AI 精讲</span>
+            </h3>
+            <p>
+              <span data-lang="en">Reveal text, click unfamiliar word chips to save instantly, and read AI metaphor bridges &amp; auto-mined idioms.</span>
+              <span data-lang="zh">揭开字幕，点击听糊的词一键入本，看本机 AI 给出的画面联想与本段隐藏习语。</span>
+            </p>
+          </div>
+          <div class="card">
+            <div class="step-num">3</div>
+            <h3>
+              <span data-lang="en">Shadow &amp; Free-Retell (V)</span>
+              <span data-lang="zh">跟读 AB + 自由复述（V）</span>
+            </h3>
+            <p>
+              <span data-lang="en">Loop tricky sentences for A/B voice comparison, then summarize the slice in English for AI Native Rewrite coaching.</span>
+              <span data-lang="zh">难句单句循环做 AB 对比，最后切换到「自由复述 AI」用自己的英语讲一遍并跟读润色版。</span>
+            </p>
+          </div>
+          <div class="card">
+            <div class="step-num">4</div>
+            <h3>
+              <span data-lang="en">Context-Cloze Review</span>
+              <span data-lang="zh">原声语境闪卡巩固</span>
+            </h3>
+            <p>
+              <span data-lang="en">Next day, review due flashcards directly inside their original video sentences so terms stick as spoken chunks.</span>
+              <span data-lang="zh">次日用顶部「闪卡复习」回听原视频真实语境，把听懂的短语真正沉淀成脱口而出的肌肉记忆。</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Local LLM Guide -->
+    <section id="models">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Local &amp; Cloud LLM Support</span>
+            <span data-lang="zh">本地大模型推荐</span>
+          </span>
+          <h2>
+            <span data-lang="en">Runs Privately on Your Laptop with Ollama</span>
+            <span data-lang="zh">一套协议通吃本机 Ollama 与云端 OpenAI 兼容 API</span>
+          </h2>
+          <p class="section-desc">
+            <span data-lang="en">
+              EchoLab ships with built-in Qwen3 / Qwen3.5 fast-mode optimization (<code>think: false</code>) and supports both Bilingual and English-Only coaching modes.
+            </span>
+            <span data-lang="zh">
+              内置针对 Qwen3 / Qwen3.5 的快速 JSON 推理优化（自动关闭冗长思考耗时），支持中英双语与纯英文直觉模式一键切换。
+            </span>
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th><span data-lang="en">Model</span><span data-lang="zh">推荐模型</span></th>
+                <th><span data-lang="en">Pull Command</span><span data-lang="zh">拉取命令</span></th>
+                <th><span data-lang="en">Memory</span><span data-lang="zh">内存占用</span></th>
+                <th><span data-lang="en">Best For</span><span data-lang="zh">最适合场景</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>qwen3.5:9b</strong></td>
+                <td><code>ollama pull qwen3.5:9b</code></td>
+                <td>~6 GB</td>
+                <td>
+                  <span data-lang="en">Default sweet spot — fast, sharp bilingual (EN/CN) deep-dives, reliable structured JSON &amp; idiom mining.</span>
+                  <span data-lang="zh">默认甜点首选 — 速度快、中英双语精讲与画面联想极佳、结构化输出稳定。</span>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>gemma3:12b</strong></td>
+                <td><code>ollama pull gemma3:12b</code></td>
+                <td>~8 GB</td>
+                <td>
+                  <span data-lang="en">Pair with <strong>English-Only</strong> mode for ultra-natural native English nuance and Native Rewrite coaching.</span>
+                  <span data-lang="zh">搭配「纯英文直觉」模式，美式母语语感与口语润色自然度顶尖。</span>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>OpenAI-Compatible Cloud</strong></td>
+                <td><code>Settings → AI Model</code></td>
+                <td>0 GB local</td>
+                <td>
+                  <span data-lang="en">Connect DeepSeek, OpenAI, Gemini, or OpenRouter with your own API key stored strictly in localStorage.</span>
+                  <span data-lang="zh">轻薄本零内存占用，支持直连 DeepSeek / OpenAI / Gemini / OpenRouter，密钥仅存本地。</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start & Shortcuts -->
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Get Started</span>
+            <span data-lang="zh">快速上手</span>
+          </span>
+          <h2>
+            <span data-lang="en">Up and Running in Under 60 Seconds</span>
+            <span data-lang="zh">三行命令，60 秒启动你的本地精听工作台</span>
+          </h2>
+        </div>
+
+        <div class="grid-2" style="margin-bottom: 28px;">
+          <div class="terminal">
+            <div class="terminal-head">
+              <span>1. Install &amp; Launch Studio (Bun)</span>
+              <button class="copy-btn" type="button" data-copy-target="qsCode1">Copy</button>
+            </div>
+            <pre id="qsCode1"><span class="cmt"># Clone and install with Bun</span>
+<span class="cmd">git clone</span> https://github.com/martinx/echolab.git
+<span class="cmd">cd</span> echolab &amp;&amp; <span class="cmd">bun install</span>
+
+<span class="cmt"># Start local studio at http://localhost:5175</span>
+<span class="cmd">bun run dev</span></pre>
+          </div>
+
+          <div class="terminal">
+            <div class="terminal-head">
+              <span>2. Optional: Enable Local AI + Auto-Import</span>
+              <button class="copy-btn" type="button" data-copy-target="qsCode2">Copy</button>
+            </div>
+            <pre id="qsCode2"><span class="cmt"># Pull a local model via Ollama (free &amp; private)</span>
+<span class="cmd">ollama pull</span> qwen3.5:9b
+
+<span class="cmt"># Optional: install yt-dlp for 1-click YouTube subtitle fetch</span>
+<span class="cmd">brew install</span> yt-dlp</pre>
+          </div>
+        </div>
+
+        <div class="kbd-grid">
+          <div class="kbd-card"><kbd>Space</kbd><span><span data-lang="en">Play / Pause</span><span data-lang="zh">播放 / 暂停</span></span></div>
+          <div class="kbd-card"><kbd>R</kbd><span><span data-lang="en">Replay sentence</span><span data-lang="zh">重播当前句</span></span></div>
+          <div class="kbd-card"><kbd>L</kbd><span><span data-lang="en">Sentence loop</span><span data-lang="zh">单句循环</span></span></div>
+          <div class="kbd-card"><kbd>M</kbd><span><span data-lang="en">Blind subtitle mask</span><span data-lang="zh">盲听遮罩</span></span></div>
+          <div class="kbd-card"><kbd>V</kbd><span><span data-lang="en">Record / Stop</span><span data-lang="zh">开始/停止录音</span></span></div>
+          <div class="kbd-card"><kbd>← / →</kbd><span><span data-lang="en">Prev / Next line</span><span data-lang="zh">上一句 / 下一句</span></span></div>
+          <div class="kbd-card"><kbd>⌘K</kbd><span><span data-lang="en">Video Library &amp; Import</span><span data-lang="zh">视频库与导入</span></span></div>
+          <div class="kbd-card"><kbd>,</kbd><span><span data-lang="en">Global Settings</span><span data-lang="zh">系统设置</span></span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA -->
+    <section style="padding-top: 24px;">
+      <div class="container">
+        <div class="cta-box">
+          <h2>
+            <span data-lang="en">Own Your Listening Workflow. Open Source Forever.</span>
+            <span data-lang="zh">开源、免费、完全属于你自己的英语精听工作台</span>
+          </h2>
+          <p>
+            <span data-lang="en">
+              Star EchoLab on GitHub, import your favorite tech podcast, and turn passive hours into active fluency.
+            </span>
+            <span data-lang="zh">
+              给仓库点个 Star，导入你最常听的技术播客，把每一次碎片时间变成真正可复利的听说能力。
+            </span>
+          </p>
+          <div class="hero-cta" style="margin-bottom: 0;">
+            <a
+              class="btn btn-primary"
+              href="https://github.com/martinx/echolab"
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span data-lang="en">Star on GitHub</span>
+              <span data-lang="zh">前往 GitHub 仓库</span>
+            </a>
+            <a
+              class="btn"
+              href="https://github.com/martinx/echolab/issues"
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span data-lang="en">Request a Feature</span>
+              <span data-lang="zh">提需求 / 反馈建议</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div class="container footer-inner">
+        <div>
+          <strong>EchoLab</strong> · MIT License · Built by Martin Xu
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/martinx/echolab" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://github.com/martinx/echolab/blob/main/README.md" target="_blank" rel="noreferrer">README (EN)</a>
+          <a href="https://github.com/martinx/echolab/blob/main/README.zh-CN.md" target="_blank" rel="noreferrer">中文文档</a>
+          <a href="https://github.com/martinx/echolab/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const SHOTS = {
+        ai: {
+          src: './assets/ai-deep-dive.png',
+          url: 'localhost:5175 — AI Deep-Dive (qwen3.5:9b · Cached)',
+          titleEn: 'Local LLM Contextual Deep-Dive + Auto-Mined Slice Idioms',
+          descEn: 'Auto-discovers hidden idioms (✦ emotional rollercoaster, existential threat) and explains any term inside its exact sentence using local qwen3.5:9b—cached for 0ms repeat lookup.',
+          titleZh: '本机大模型原句精讲 + 稀疏切分自动 AI 挖习语',
+          descZh: '自动挖掘本段隐藏习语（✦ emotional rollercoaster、existential threat），右侧由本机 qwen3.5:9b 结合原句输出地道语义与画面联想桥梁，本地缓存下次秒开。',
+        },
+        studio: {
+          src: './assets/studio-overview.png',
+          url: 'localhost:5175 — 3-Column Active Listening & Shadowing Studio',
+          titleEn: '3-Column Studio with Click-Any-Word Chips & Full-Video Contexts',
+          descEn: 'Navigate configurable study slices on the left, drill sentences with blind mask (M) and click-any-word chips in the center, and jump across all occurrences on the right.',
+          titleZh: '三栏精听跟读工作台 + 点词一键入本',
+          descZh: '左侧按配置分钟数浏览切分与习语库，中间支持盲听遮罩、离散倍速与点词一键入本，右侧全高展示全片语境直跳原声。',
+        },
+        library: {
+          src: './assets/video-library.png',
+          url: 'localhost:5175 — ⌘K Video Library & 1-Click YouTube Import',
+          titleEn: '⌘K Video Library with Accent/Topic Filters & Progress Bars',
+          descEn: 'Switch podcasts instantly with keyboard navigation (↑↓ + Enter), filter by US/Indian/UK accents and engineering topics, or import any new YouTube video with a single URL/ID.',
+          titleZh: '⌘K 视频素材库：口音/主题筛选 + 一键导入新视频',
+          descZh: '随时按 ⌘K 唤起，支持键盘上下选择秒切视频、按口音与技术主题筛选进度，点击右上角即可粘贴任意 YouTube 链接一键导入。',
+        },
+        settings: {
+          src: './assets/settings-ai.png',
+          url: 'localhost:5175 — Global Settings · Local Ollama & OpenAI-Compatible API',
+          titleEn: 'One-Click Local Ollama Detection, Bilingual/English-Only Toggle & Cloud Fallback',
+          descEn: 'Auto-detects installed local Ollama chat models (filtering out embedding models), switches between Bilingual and English-Only coaching, and supports any OpenAI-compatible endpoint.',
+          titleZh: '全局设置：一键检测本机 Ollama 模型与讲解语言模式',
+          descZh: '自动识别本机已装对话模型（过滤向量模型）、一键切换中英双语/纯英文直觉模式、自定义切分分钟数与词本分类，也支持随时切云端 API。',
+        },
+      };
+
+      let currentShot = 'ai';
+      let currentLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+
+      function applyLang(lang) {
+        currentLang = lang;
+        document.body.classList.toggle('lang-zh', lang === 'zh');
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        document.getElementById('langToggle').textContent = lang === 'zh' ? 'Switch to EN' : '切换中文';
+        renderShot(currentShot);
+      }
+
+      function renderShot(key) {
+        currentShot = key;
+        const item = SHOTS[key];
+        document.getElementById('shotImg').src = item.src;
+        document.getElementById('shotUrl').textContent = item.url;
+        document.getElementById('shotTitle').textContent = currentLang === 'zh' ? item.titleZh : item.titleEn;
+        document.getElementById('shotDesc').textContent = currentLang === 'zh' ? item.descZh : item.descEn;
+        document.querySelectorAll('.showcase-tab').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.shot === key);
+        });
+      }
+
+      document.getElementById('langToggle').addEventListener('click', () => {
+        applyLang(currentLang === 'zh' ? 'en' : 'zh');
+      });
+
+      document.querySelectorAll('.showcase-tab').forEach((btn) => {
+        btn.addEventListener('click', () => renderShot(btn.dataset.shot));
+      });
+
+      function wireCopy(btn, getText) {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(getText());
+            const prev = btn.textContent;
+            btn.textContent = currentLang === 'zh' ? '已复制 ✓' : 'Copied ✓';
+            setTimeout(() => (btn.textContent = prev), 1500);
+          } catch {}
+        });
+      }
+
+      wireCopy(document.getElementById('copyCloneBtn'), () => document.getElementById('cloneCmd').textContent.trim());
+      document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+        wireCopy(btn, () => document.getElementById(btn.dataset.copyTarget).textContent.trim());
+      });
+
+      applyLang(currentLang);
+    </script>
+  </body>
+</html>

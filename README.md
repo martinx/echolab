@@ -1,6 +1,6 @@
 # EchoLab — Local-First Tech Listening & Shadowing Studio
 
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+[English](./README.md) | [简体中文](./README.zh-CN.md) | **[Live Landing Page](https://martinx.github.io/echolab/)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Bun](https://img.shields.io/badge/Runtime-Bun-black.svg)](https://bun.sh)
@@ -8,6 +8,19 @@
 [![Ollama Compatible](https://img.shields.io/badge/Local%20LLM-Ollama%20%2F%20OpenAI--Compat-7c3aed.svg)](https://ollama.com)
 
 **EchoLab** is a local-first web studio designed for software engineers and technical professionals to sharpen real-world English listening, idiomatic understanding, and spoken fluency directly from YouTube tech podcasts, engineering talks, and system design videos—powered by **local LLMs (Ollama)** or any **OpenAI-compatible API**.
+
+![EchoLab Local LLM Deep-Dive & Auto-Mined Idioms](./docs/assets/ai-deep-dive.png)
+
+<details>
+<summary>More Screenshots (3-Column Studio, ⌘K Video Library, Local Ollama Settings)</summary>
+
+| 3-Column Listening Studio | ⌘K Video Library & Import |
+| :---: | :---: |
+| ![Studio Overview](./docs/assets/studio-overview.png) | ![Video Library](./docs/assets/video-library.png) |
+
+![Local Ollama & AI Settings](./docs/assets/settings-ai.png)
+
+</details>
 
 ---
 

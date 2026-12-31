@@ -1,6 +1,6 @@
 # EchoLab — 本地优先的英语精听与跟读 AI 工作台
 
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+[English](./README.md) | [简体中文](./README.zh-CN.md) | **[产品主页 Landing Page](https://martinx.github.io/echolab/)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Bun](https://img.shields.io/badge/Runtime-Bun-black.svg)](https://bun.sh)
@@ -8,6 +8,19 @@
 [![Ollama Compatible](https://img.shields.io/badge/Local%20LLM-Ollama%20%2F%20OpenAI--Compat-7c3aed.svg)](https://ollama.com)
 
 **EchoLab** 是一款完全本地运行的英语精听、习语积累与口语跟读工作台，专为开发者与技术从业者打造：支持直接导入 YouTube 技术播客与工程演讲，结合 **本机 Ollama 大模型**（或任意 OpenAI 兼容 API），把“听不懂连读、背不住习语、说不出地道表达”拆解成高效闭环。
+
+![EchoLab 本机 AI 原句精讲与自动挖习语](./docs/assets/ai-deep-dive.png)
+
+<details>
+<summary>展开查看更多实景截图（三栏工作台、⌘K 视频库、本机 Ollama 设置）</summary>
+
+| 三栏精听工作台 | ⌘K 视频素材库 |
+| :---: | :---: |
+| ![Studio Overview](./docs/assets/studio-overview.png) | ![Video Library](./docs/assets/video-library.png) |
+
+![本机 Ollama 与 AI 模型设置](./docs/assets/settings-ai.png)
+
+</details>
 
 ---
 
