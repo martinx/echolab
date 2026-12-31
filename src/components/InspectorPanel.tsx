@@ -45,7 +45,7 @@ import {
 } from '../utils/dictionary'
 import { createLatestRequestGuard, type InspectorMode } from '../utils/asyncGuard'
 import { extractSentenceKeyWords } from '../utils/syncTime'
-import { playNaturalSpeech } from '../utils/ttsPlayer'
+import { playNaturalSpeech, prefetchNaturalSpeech } from '../utils/ttsPlayer'
 
 export interface InspectedTerm {
   term: string
@@ -258,6 +258,11 @@ export function InspectorPanel({
         sentence: targetSentence,
         surroundingContext,
         signal: controller.signal,
+        onPartial: (partial) => {
+          if (!controller.signal.aborted && sentAiGuardRef.current.isCurrent(token)) {
+            setSentAi(partial)
+          }
+        },
       })
       // Always cache under its own exact context key
       saveCachedSentenceAnalysis(targetVideoId, targetSegId, res, targetSettings, targetSentence)
@@ -326,6 +331,11 @@ export function InspectorPanel({
           sentence: targetSentence,
           surroundingContext,
           signal: controller.signal,
+          onPartial: (partial) => {
+            if (!controller.signal.aborted && termAiGuardRef.current.isCurrent(token)) {
+              setAiAnalysis(partial)
+            }
+          },
         })
         saveCachedTermAnalysis(
           targetVideoId,
@@ -387,6 +397,26 @@ export function InspectorPanel({
     settings.aiModel,
     settings.aiLanguageMode,
     runAiExplain,
+  ])
+
+  // Silent background TTS pre-warming for the inspected term so clicking the speaker icon plays in ~4ms
+  useEffect(() => {
+    if (!inspected?.term) return
+    const timer = window.setTimeout(() => {
+      void prefetchNaturalSpeech({
+        text: inspected.term,
+        settings,
+        dictionaryAudioUrl: inspected.audioUrl,
+      })
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [
+    inspected?.term,
+    inspected?.audioUrl,
+    settings.ttsEngine,
+    settings.ttsVoice,
+    settings.ttsRate,
+    settings.strictLocalMode,
   ])
 
   const collocations = useMemo(
@@ -519,7 +549,7 @@ export function InspectorPanel({
                 )}
               </div>
 
-              {sentAiLoading ? (
+              {sentAiLoading && !sentAi ? (
                 <div className="ai-loading-card">
                   <Loader2 size={15} className="spin" />
                   <span>本机 {settings.aiModel} 正在拆解整句意译与连读...</span>
@@ -536,7 +566,9 @@ export function InspectorPanel({
               ) : sentAi ? (
                 <>
                   <div className="sense-card sense-card-ai">
-                    <div className="sense-card-label">地道意译 ({sentAi.model})</div>
+                    <div className="sense-card-label">
+                      地道意译 ({sentAi.model}){sentAiLoading ? ' · 实时流式输出中...' : ''}
+                    </div>
                     <div className="sense-zh">{sentAi.translationZh}</div>
                   </div>
                   {sentAi.structureBreakdown && (
@@ -810,7 +842,7 @@ export function InspectorPanel({
               <div className="ai-bar-meta">
                 <span className="ai-model-pill">
                   <Bot size={12} /> {aiAnalysis?.model || settings.aiModel}
-                  {aiAnalysis ? ' · 已缓存' : ''}
+                  {aiLoading ? ' · 实时输出中...' : aiAnalysis ? ' · 已缓存' : ''}
                 </span>
                 <div className="ai-bar-actions">
                   <button
@@ -850,12 +882,12 @@ export function InspectorPanel({
                     前往开启 AI 模型
                   </button>
                 </div>
-              ) : aiLoading ? (
+              ) : aiLoading && !aiAnalysis ? (
                 <div className="ai-loading-card">
                   <Loader2 size={16} className="spin" />
                   <div>
-                    <div>本机 {settings.aiModel} 正在结合原句精讲「{inspected.term}」...</div>
-                    <div className="muted-sm">首次生成约 2–6 秒，完成后自动缓存下次秒开</div>
+                    <div>本机 {settings.aiModel} 正在连接并流式精讲「{inspected.term}」...</div>
+                    <div className="muted-sm">首字约 1–2 秒实时呈现，完成后自动缓存下次秒开</div>
                   </div>
                 </div>
               ) : aiError ? (

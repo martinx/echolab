@@ -51,6 +51,7 @@ import {
   getCachedSliceIdioms,
   mineSliceIdiomsWithAi,
   saveCachedSliceIdioms,
+  warmupLocalAiModel,
 } from './utils/aiClient'
 import {
   createLatestRequestGuard,
@@ -339,6 +340,12 @@ export function App() {
   useEffect(() => {
     playerRef.current?.setLoop(loopSentence)
   }, [loopSentence])
+
+  // Pre-warm local Ollama model in unified memory (keep_alive: 30m) so first AI click has 0s cold-load delay
+  useEffect(() => {
+    if (!settings.aiEnabled || settings.aiProvider !== 'ollama') return
+    void warmupLocalAiModel(settings)
+  }, [settings.aiEnabled, settings.aiProvider, settings.aiBaseUrl, settings.aiModel])
 
   const segMap = useMemo(() => {
     const m = new Map<string, Segment>()

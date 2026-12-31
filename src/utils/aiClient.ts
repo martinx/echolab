@@ -6,6 +6,10 @@ import type {
   AppSettings,
   ExpressionCategory,
 } from '../types'
+import {
+  parsePartialAiSentenceAnalysis,
+  parsePartialAiTermAnalysis,
+} from './streamingJson'
 
 const AI_TERM_CACHE_KEY = 'echolab_ai_term_cache_v2'
 const AI_SLICE_CACHE_KEY = 'echolab_ai_slice_cache_v2'
@@ -245,6 +249,24 @@ export async function fetchAvailableAiModels(params: {
   }
 }
 
+export async function warmupLocalAiModel(settings: AppSettings): Promise<void> {
+  if (!settings.aiEnabled || settings.aiProvider !== 'ollama' || !settings.aiModel) return
+  try {
+    await fetch('/api/ai/warmup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: settings.aiProvider,
+        baseUrl: settings.aiBaseUrl,
+        model: settings.aiModel,
+        keepAlive: '30m',
+      }),
+    })
+  } catch {
+    // Silent best-effort warmup
+  }
+}
+
 async function callLocalAiChat(
   settings: AppSettings,
   messages: Array<{ role: 'system' | 'user'; content: string }>,
@@ -276,6 +298,89 @@ async function callLocalAiChat(
   return { content: data.content, model: data.model || settings.aiModel }
 }
 
+async function callLocalAiChatStream(
+  settings: AppSettings,
+  messages: Array<{ role: 'system' | 'user'; content: string }>,
+  opts: {
+    temperature?: number
+    jsonMode?: boolean
+    signal?: AbortSignal
+    onAccumulated?: (fullText: string, model: string) => void
+  } = {}
+): Promise<{ content: string; model: string }> {
+  const res = await fetch('/api/ai/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: opts.signal,
+    body: JSON.stringify({
+      provider: settings.aiProvider,
+      baseUrl: settings.aiBaseUrl,
+      apiKey: settings.aiApiKey,
+      model: settings.aiModel,
+      messages,
+      temperature: opts.temperature ?? 0.25,
+      jsonMode: opts.jsonMode ?? true,
+    }),
+  })
+
+  if (!res.ok || !res.body) {
+    let errMsg = `AI 流式请求失败 (HTTP ${res.status})`
+    try {
+      const errData = (await res.json()) as { error?: string }
+      if (errData?.error) errMsg = errData.error
+    } catch {
+      // ignore
+    }
+    throw new Error(errMsg)
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let accumulated = ''
+  let resolvedModel = settings.aiModel
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const events = buffer.split('\n\n')
+    buffer = events.pop() ?? ''
+
+    for (const evt of events) {
+      for (const rawLine of evt.split('\n')) {
+        const line = rawLine.trim()
+        if (!line.startsWith('data:')) continue
+        const payloadStr = line.slice(5).trim()
+        if (!payloadStr) continue
+        try {
+          const obj = JSON.parse(payloadStr) as {
+            delta?: string
+            done?: boolean
+            model?: string
+            error?: string
+          }
+          if (obj.error) throw new Error(obj.error)
+          if (obj.model) resolvedModel = obj.model
+          if (obj.delta) {
+            accumulated += obj.delta
+            opts.onAccumulated?.(accumulated, resolvedModel)
+          }
+        } catch (err) {
+          if (err instanceof Error && !err.message.includes('JSON')) {
+            throw err
+          }
+        }
+      }
+    }
+  }
+
+  if (!accumulated.trim()) {
+    throw new Error('本地模型返回空内容，请点击重讲再试一次。')
+  }
+  return { content: accumulated, model: resolvedModel }
+}
+
 function normalizeCategory(raw: unknown): ExpressionCategory {
   const s = String(raw || '').toLowerCase()
   if (s === 'idiom' || s === 'phrasal' || s === 'tech' || s === 'slang') return s
@@ -292,6 +397,7 @@ export async function analyzeTermWithAi(params: {
   sentence: string
   surroundingContext?: string
   signal?: AbortSignal
+  onPartial?: (partial: AiTermAnalysis) => void
 }): Promise<AiTermAnalysis> {
   const englishOnly = params.settings.aiLanguageMode === 'english'
 
@@ -359,14 +465,26 @@ Return a JSON object with EXACTLY these keys:
 }
 Provide 2 items in nativeAlternatives and 1-3 items in sentenceIdioms.`
 
-  const { content, model } = await callLocalAiChat(
-    params.settings,
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    { temperature: 0.25, jsonMode: true, signal: params.signal }
-  )
+  const termMessages: Array<{ role: 'system' | 'user'; content: string }> = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ]
+
+  const { content, model } = params.onPartial
+    ? await callLocalAiChatStream(params.settings, termMessages, {
+        temperature: 0.25,
+        jsonMode: true,
+        signal: params.signal,
+        onAccumulated: (fullText, liveModel) => {
+          const partial = parsePartialAiTermAnalysis(fullText, params.term, liveModel)
+          if (partial) params.onPartial?.(partial)
+        },
+      })
+    : await callLocalAiChat(params.settings, termMessages, {
+        temperature: 0.25,
+        jsonMode: true,
+        signal: params.signal,
+      })
 
   const parsed = extractJsonObject<Partial<AiTermAnalysis>>(content)
   if (!parsed || !parsed.contextMeaningZh) {
@@ -556,6 +674,7 @@ export async function analyzeSentenceWithAi(params: {
   sentence: string
   surroundingContext?: string
   signal?: AbortSignal
+  onPartial?: (partial: AiSentenceAnalysis) => void
 }): Promise<AiSentenceAnalysis> {
   const englishOnly = params.settings.aiLanguageMode === 'english'
 
@@ -593,14 +712,26 @@ Return ONLY a JSON object with these keys:
 }
 Provide 2-3 items in keyChunks.`
 
-  const { content, model } = await callLocalAiChat(
-    params.settings,
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    { temperature: 0.25, jsonMode: true, signal: params.signal }
-  )
+  const sentMessages: Array<{ role: 'system' | 'user'; content: string }> = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ]
+
+  const { content, model } = params.onPartial
+    ? await callLocalAiChatStream(params.settings, sentMessages, {
+        temperature: 0.25,
+        jsonMode: true,
+        signal: params.signal,
+        onAccumulated: (fullText, liveModel) => {
+          const partial = parsePartialAiSentenceAnalysis(fullText, params.segId, liveModel)
+          if (partial) params.onPartial?.(partial)
+        },
+      })
+    : await callLocalAiChat(params.settings, sentMessages, {
+        temperature: 0.25,
+        jsonMode: true,
+        signal: params.signal,
+      })
 
   const parsed = extractJsonObject<Partial<AiSentenceAnalysis>>(content)
   if (!parsed || !parsed.translationZh) {

@@ -5,6 +5,7 @@ import {
   EDGE_NEURAL_VOICES,
   makeTtsMemoryKey,
   playNaturalSpeech,
+  prefetchNaturalSpeech,
   shouldPreferDictionaryHumanAudio,
   stopCurrentSpeechPlayback,
 } from './ttsPlayer'
@@ -125,5 +126,50 @@ describe('hybrid neural TTS player helpers & concurrency safety (P1-08)', () => 
     expect(r2.source).toBe('neural')
     // Only the second click's audio must ever play; the slow first click must NOT interrupt!
     expect(playedOrder.length).toBe(1)
+  })
+
+  it('prefetchNaturalSpeech warms memory cache silently and respects strictLocalMode', async () => {
+    let fetchCount = 0
+    URL.createObjectURL = () => `blob:prefetched-${fetchCount}`
+    URL.revokeObjectURL = () => {}
+
+    class MockAudio {
+      src: string
+      currentTime = 0
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(src: string) {
+        this.src = src
+      }
+      play() {
+        setTimeout(() => this.onended?.(), 2)
+        return Promise.resolve()
+      }
+      pause() {}
+    }
+    ;(globalThis as unknown as { Audio: typeof Audio }).Audio = MockAudio as unknown as typeof Audio
+
+    globalThis.fetch = (async () => {
+      fetchCount += 1
+      return new Response(new Uint8Array([9, 8, 7, 6]), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/mpeg' },
+      })
+    }) as unknown as typeof fetch
+
+    // Strict local mode must never hit Edge TTS network
+    await prefetchNaturalSpeech({
+      text: 'under the hood',
+      settings: { ...DEFAULT_SETTINGS, strictLocalMode: true },
+    })
+    expect(fetchCount).toBe(0)
+
+    // Normal mode prefetches once; subsequent click hits memory cache with 0 extra fetches
+    await prefetchNaturalSpeech({ text: 'under the hood', settings: DEFAULT_SETTINGS })
+    expect(fetchCount).toBe(1)
+
+    const res = await playNaturalSpeech({ text: 'under the hood', settings: DEFAULT_SETTINGS })
+    expect(res.source).toBe('neural')
+    expect(fetchCount).toBe(1)
   })
 })

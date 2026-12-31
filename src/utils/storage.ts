@@ -65,7 +65,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiAutoMineSlice: true,
   aiLanguageMode: 'bilingual',
   ttsEngine: 'edge-neural',
-  ttsVoice: 'en-US-AndrewMultilingualNeural',
+  ttsVoice: 'en-US-AndrewNeural',
   ttsRate: '+0%',
   ttsOpenAiBaseUrl: 'http://127.0.0.1:8880/v1',
   ttsOpenAiModel: 'kokoro',

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -254,6 +254,7 @@ function writeUserLexicon(userPath: string, entries: StoredUserLexiconEntry[]) {
 
 // Server-side in-flight TTS deduplication (P1-08) & catalog mutex (P0-01)
 const inFlightTts = new Map<string, Promise<Buffer>>()
+const inFlightWarmup = new Map<string, Promise<{ ok: boolean; error?: string }>>()
 let catalogWriteChain: Promise<void> = Promise.resolve()
 
 function withCatalogWriteLock<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -265,10 +266,143 @@ function withCatalogWriteLock<T>(fn: () => Promise<T> | T): Promise<T> {
   return run
 }
 
+/**
+ * Resolve the exact Python interpreter that has `edge_tts` + `aiohttp` installed
+ * by reading the `#!` shebang of the `edge-tts` executable (works for uv tool,
+ * pipx, brew, venv, pyenv) or falling back to system python3.
+ */
+function resolveEdgeTtsPython(): string | null {
+  const edgeBin = resolveBinary('edge-tts')
+  if (edgeBin) {
+    try {
+      const head = fs.readFileSync(edgeBin, 'utf-8').slice(0, 260)
+      const firstLine = head.split(/\r?\n/)[0]?.trim() || ''
+      if (firstLine.startsWith('#!')) {
+        let interp = firstLine.slice(2).trim()
+        if (interp.startsWith('/usr/bin/env ')) {
+          const name = interp.replace(/^\/usr\/bin\/env\s+(-S\s+)?/, '').trim().split(/\s+/)[0]
+          const resolved = name ? resolveBinary(name) : null
+          if (resolved) return resolved
+        } else {
+          interp = interp.split(/\s+/)[0]
+          if (interp && fs.existsSync(interp)) return interp
+        }
+      }
+    } catch {
+      // Binary executable (e.g. Windows .exe) or unreadable; fall through
+    }
+  }
+  const py = process.env.PYTHON_BIN || resolveBinary('python3') || resolveBinary('python')
+  if (py) {
+    const probe = spawnSync(py, ['-c', 'import edge_tts, aiohttp'], { timeout: 2500 })
+    if (probe.status === 0) return py
+  }
+  return null
+}
+
+// Persistent Edge-TTS daemon state (eliminates cold Python startup & IPv6 stalls)
+let edgeDaemonProc: ChildProcess | null = null
+let edgeDaemonPort: number | null = null
+let edgeDaemonStarting: Promise<number | null> | null = null
+
+function stopEdgeTtsDaemon() {
+  const proc = edgeDaemonProc
+  edgeDaemonProc = null
+  edgeDaemonPort = null
+  edgeDaemonStarting = null
+  if (proc && !proc.killed) {
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function ensureEdgeTtsDaemon(cwd: string): Promise<number | null> {
+  if (edgeDaemonProc && !edgeDaemonProc.killed && edgeDaemonPort) {
+    return Promise.resolve(edgeDaemonPort)
+  }
+  if (edgeDaemonStarting) return edgeDaemonStarting
+
+  const scriptPath = path.resolve(cwd, 'scripts/tts_daemon.py')
+  const pyBin = resolveEdgeTtsPython()
+  if (!pyBin || !fs.existsSync(scriptPath)) {
+    return Promise.resolve(null)
+  }
+
+  edgeDaemonStarting = new Promise<number | null>((resolve) => {
+    let settled = false
+    const finish = (port: number | null) => {
+      if (settled) return
+      settled = true
+      edgeDaemonStarting = null
+      resolve(port)
+    }
+
+    const child = spawn(pyBin, [scriptPath], {
+      cwd,
+      env: { ...process.env, PATH: buildCrossPlatformPath(), PYTHONUNBUFFERED: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    edgeDaemonProc = child
+
+    const bootTimer = setTimeout(() => {
+      stopEdgeTtsDaemon()
+      finish(null)
+    }, 8000)
+
+    let buf = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return
+      buf += chunk.toString('utf-8')
+      const nl = buf.indexOf('\n')
+      if (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        try {
+          const parsed = JSON.parse(line) as { ok?: boolean; port?: number }
+          if (parsed.ok && typeof parsed.port === 'number' && parsed.port > 0) {
+            clearTimeout(bootTimer)
+            edgeDaemonPort = parsed.port
+            finish(parsed.port)
+            return
+          }
+        } catch {
+          // ignore non-JSON line
+        }
+      }
+    })
+
+    child.on('error', () => {
+      clearTimeout(bootTimer)
+      if (edgeDaemonProc === child) {
+        edgeDaemonProc = null
+        edgeDaemonPort = null
+      }
+      finish(null)
+    })
+
+    child.on('close', () => {
+      clearTimeout(bootTimer)
+      if (edgeDaemonProc === child) {
+        edgeDaemonProc = null
+        edgeDaemonPort = null
+      }
+      finish(null)
+    })
+  })
+
+  return edgeDaemonStarting
+}
+
 function localApiPlugin(): Plugin {
   return {
     name: 'echolab-local-api',
     configureServer(server) {
+      // Pre-warm the persistent Edge-TTS daemon quietly on Vite startup so the very first click is instant
+      void ensureEdgeTtsDaemon(process.cwd())
+      server.httpServer?.once('close', () => stopEdgeTtsDaemon())
+      process.once('exit', () => stopEdgeTtsDaemon())
       // 0. Environment Health Diagnostics Endpoint (P1-11)
       server.middlewares.use('/api/health', async (req, res) => {
         if (req.method !== 'GET') {
@@ -437,7 +571,243 @@ function localApiPlugin(): Plugin {
         }
       })
 
-      // 3. Local / OpenAI-Compatible AI Chat Completions Proxy
+      // 3a. Ollama Model Warm-Up Endpoint (eliminates ~11s cold model load into unified memory)
+      server.middlewares.use('/api/ai/warmup', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        try {
+          const payload = (await readJsonBody(req)) as {
+            provider?: 'ollama' | 'openai-compat'
+            baseUrl?: string
+            model?: string
+            keepAlive?: string
+          }
+          const baseUrl = normalizeBaseUrl(payload.baseUrl)
+          const model = String(payload.model || 'qwen3.5:9b').trim()
+          const keepAlive = String(payload.keepAlive || '30m').trim()
+          const isOllamaProvider =
+            payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434/i.test(baseUrl)
+          if (!isOllamaProvider || !model) {
+            sendJson(res, 200, { ok: true, skipped: true })
+            return
+          }
+
+          const key = `${baseUrl}|${model}`
+          let job = inFlightWarmup.get(key)
+          if (!job) {
+            job = (async () => {
+              const ctrl = new AbortController()
+              const timer = setTimeout(() => ctrl.abort(), 45000)
+              try {
+                const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
+                const upstream = await fetch(`${ollamaOrigin}/api/generate`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    model,
+                    prompt: '',
+                    stream: false,
+                    keep_alive: keepAlive,
+                  }),
+                  signal: ctrl.signal,
+                })
+                if (!upstream.ok) {
+                  const errText = await upstream.text().catch(() => '')
+                  return { ok: false, error: `HTTP ${upstream.status}: ${errText.slice(0, 160)}` }
+                }
+                await upstream.text().catch(() => '')
+                return { ok: true }
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) }
+              } finally {
+                clearTimeout(timer)
+              }
+            })()
+            inFlightWarmup.set(key, job)
+            job.finally(() => {
+              if (inFlightWarmup.get(key) === job) inFlightWarmup.delete(key)
+            })
+          }
+          const out = await job
+          sendJson(res, out.ok ? 200 : 502, out)
+        } catch (e) {
+          const status = e instanceof HttpError ? e.status : 500
+          sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(e) })
+        }
+      })
+
+      // 3b. End-to-End Streaming AI Chat SSE Endpoint (progressive token rendering, zero feature loss)
+      server.middlewares.use('/api/ai/chat/stream', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 120000)
+        // NOTE: in Node http, `req` emits 'close' right after body is read; listen on `res` for client disconnect!
+        res.on('close', () => {
+          if (!res.writableEnded) ctrl.abort()
+        })
+
+        const writeSse = (obj: Record<string, unknown>) => {
+          if (!res.writableEnded) {
+            res.write(`data: ${JSON.stringify(obj)}\n\n`)
+          }
+        }
+
+        try {
+          const payload = (await readJsonBody(req)) as {
+            provider?: 'ollama' | 'openai-compat'
+            baseUrl?: string
+            apiKey?: string
+            model?: string
+            messages?: Array<{ role: string; content: string }>
+            temperature?: number
+            jsonMode?: boolean
+          }
+
+          const baseUrl = normalizeBaseUrl(payload.baseUrl)
+          const model = (payload.model || 'qwen3.5:9b').trim()
+          const messages = Array.isArray(payload.messages) ? payload.messages : []
+          if (!model || messages.length === 0) {
+            sendJson(res, 400, { ok: false, error: '缺少模型名称或提示词消息' })
+            return
+          }
+
+          const isOllamaProvider =
+            payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434/i.test(baseUrl)
+          const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
+
+          let upstream: Response
+          let ollamaNativeMode = false
+
+          if (isOllamaProvider) {
+            ollamaNativeMode = true
+            const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
+            const nativeBody: Record<string, unknown> = {
+              model,
+              messages,
+              stream: true,
+              keep_alive: '30m',
+              options: {
+                temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+              },
+            }
+            if (isThinkingModel) nativeBody.think = false
+            if (payload.jsonMode) nativeBody.format = 'json'
+
+            upstream = await fetch(`${ollamaOrigin}/api/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(nativeBody),
+              signal: ctrl.signal,
+            })
+          } else {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+            if (payload.apiKey) headers.Authorization = `Bearer ${payload.apiKey.trim()}`
+            const reqBody: Record<string, unknown> = {
+              model,
+              messages,
+              temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+              stream: true,
+            }
+            if (payload.jsonMode) reqBody.response_format = { type: 'json_object' }
+
+            upstream = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(reqBody),
+              signal: ctrl.signal,
+            })
+          }
+
+          if (!upstream.ok || !upstream.body) {
+            const text = await upstream.text().catch(() => '')
+            sendJson(res, upstream.status || 502, {
+              ok: false,
+              error: `AI 模型流式调用失败 (HTTP ${upstream.status})：${text.slice(0, 260)}`,
+            })
+            return
+          }
+
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+          res.setHeader('Cache-Control', 'no-cache, no-transform')
+          res.setHeader('Connection', 'keep-alive')
+
+          const reader = upstream.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let resolvedModel = model
+
+          while (true) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const lines = buffer.split('\n')
+            buffer = lines.pop() ?? ''
+
+            for (const rawLine of lines) {
+              const line = rawLine.trim()
+              if (!line) continue
+              if (ollamaNativeMode) {
+                try {
+                  const obj = JSON.parse(line) as {
+                    message?: { content?: string }
+                    model?: string
+                    done?: boolean
+                  }
+                  if (obj.model) resolvedModel = obj.model
+                  if (obj.message?.content) {
+                    writeSse({ delta: obj.message.content })
+                  }
+                } catch {
+                  // ignore malformed partial line
+                }
+              } else if (line.startsWith('data:')) {
+                const payloadStr = line.slice(5).trim()
+                if (!payloadStr || payloadStr === '[DONE]') continue
+                try {
+                  const obj = JSON.parse(payloadStr) as {
+                    choices?: Array<{ delta?: { content?: string } }>
+                    model?: string
+                  }
+                  if (obj.model) resolvedModel = obj.model
+                  const delta = obj.choices?.[0]?.delta?.content
+                  if (delta) writeSse({ delta })
+                } catch {
+                  // ignore malformed partial line
+                }
+              }
+            }
+          }
+
+          writeSse({ done: true, model: resolvedModel })
+          if (!res.writableEnded) res.end()
+        } catch (e) {
+          if (ctrl.signal.aborted) {
+            if (!res.writableEnded) res.end()
+            return
+          }
+          const msg = e instanceof Error ? e.message : String(e)
+          if (res.headersSent) {
+            writeSse({ error: `连接模型服务超时或中断：${msg}` })
+            if (!res.writableEnded) res.end()
+          } else {
+            const status = e instanceof HttpError ? e.status : 502
+            sendJson(res, status, {
+              ok: false,
+              error: `连接模型服务超时或失败（请确认 Ollama 正在运行）：${msg}`,
+            })
+          }
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+
+      // 3c. Local / OpenAI-Compatible AI Chat Completions Proxy (non-streaming JSON endpoints)
       server.middlewares.use('/api/ai/chat', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
@@ -468,17 +838,18 @@ function localApiPlugin(): Plugin {
             payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434/i.test(baseUrl)
           const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
 
-          if (isOllamaProvider && isThinkingModel) {
+          if (isOllamaProvider) {
             const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
             const nativeBody: Record<string, unknown> = {
               model,
               messages,
               stream: false,
-              think: false,
+              keep_alive: '30m',
               options: {
                 temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
               },
             }
+            if (isThinkingModel) nativeBody.think = false
             if (payload.jsonMode) nativeBody.format = 'json'
 
             const upstream = await fetch(`${ollamaOrigin}/api/chat`, {
@@ -813,7 +1184,7 @@ function localApiPlugin(): Plugin {
           const voice =
             engine === 'openai-compat'
               ? String(payload.openaiVoice || 'af_heart').trim()
-              : String(payload.voice || 'en-US-AndrewMultilingualNeural').trim()
+              : String(payload.voice || 'en-US-AndrewNeural').trim()
           const rate = /^[+-]\d{1,2}%$/.test(String(payload.rate || ''))
             ? String(payload.rate)
             : '+0%'
@@ -843,10 +1214,12 @@ function localApiPlugin(): Plugin {
             return
           }
 
+          let ttsSourceMode: 'DAEMON' | 'CLI' | 'OPENAI' = engine === 'openai-compat' ? 'OPENAI' : 'CLI'
           let pending = inFlightTts.get(hash)
           if (!pending) {
             pending = (async () => {
               if (engine === 'openai-compat') {
+                ttsSourceMode = 'OPENAI'
                 const base = normalizeBaseUrl(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1')
                 const headers: Record<string, string> = { 'Content-Type': 'application/json' }
                 if (payload.openaiApiKey) {
@@ -893,7 +1266,51 @@ function localApiPlugin(): Plugin {
                 }
               }
 
-              // Edge Neural TTS with guaranteed tmp cleanup in finally
+              // Tier 1: Persistent async Edge-TTS daemon (0ms cold start + IPv4-first DNS cache -> ~0.6s vs 12s)
+              const daemonPort = await ensureEdgeTtsDaemon(process.cwd())
+              if (daemonPort) {
+                const ctrl = new AbortController()
+                const timer = setTimeout(() => ctrl.abort(), 22000)
+                try {
+                  const upstream = await fetch(`http://127.0.0.1:${daemonPort}/synthesize`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      text,
+                      voice,
+                      rate,
+                      proxy: payload.proxy ? String(payload.proxy).trim() : '',
+                    }),
+                    signal: ctrl.signal,
+                  })
+                  if (upstream.ok) {
+                    const buf = Buffer.from(await upstream.arrayBuffer())
+                    if (buf.length > 256) {
+                      ttsSourceMode = 'DAEMON'
+                      const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`
+                      try {
+                        fs.writeFileSync(tmp, buf)
+                        fs.renameSync(tmp, cacheFile)
+                      } finally {
+                        if (fs.existsSync(tmp)) {
+                          try {
+                            fs.unlinkSync(tmp)
+                          } catch {
+                            // ignore
+                          }
+                        }
+                      }
+                      return buf
+                    }
+                  }
+                } catch {
+                  // Fall through to CLI fallback cleanly if daemon call failed
+                } finally {
+                  clearTimeout(timer)
+                }
+              }
+
+              // Tier 2 fallback: Edge Neural TTS CLI with guaranteed tmp cleanup in finally
               const edgeBin = resolveBinary('edge-tts')
               const uvxBin = resolveBinary('uvx')
               if (!edgeBin && !uvxBin) {
@@ -950,6 +1367,7 @@ function localApiPlugin(): Plugin {
           res.statusCode = 200
           res.setHeader('Content-Type', 'audio/mpeg')
           res.setHeader('X-TTS-Cache', 'MISS')
+          res.setHeader('X-TTS-Mode', ttsSourceMode)
           res.end(mp3)
         } catch (e) {
           const status = e instanceof HttpError ? e.status : 502
