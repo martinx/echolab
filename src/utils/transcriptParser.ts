@@ -2,12 +2,14 @@ import type { ExpressionItem, Segment, Slice, VideoDataset, VideoMeta } from '..
 import { getBuiltinLexiconEntries } from './lexicon'
 
 function parseTimestampToSec(raw: string): number {
-  const clean = raw.trim().replace(',', '.').split('.')[0]
+  const clean = raw.trim().replace(',', '.')
   const parts = clean.split(':').map((n) => Number(n))
   if (parts.some((n) => Number.isNaN(n))) return 0
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
-  if (parts.length === 2) return parts[0] * 60 + parts[1]
-  return parts[0] || 0
+  let val = 0
+  if (parts.length === 3) val = parts[0] * 3600 + parts[1] * 60 + parts[2]
+  else if (parts.length === 2) val = parts[0] * 60 + parts[1]
+  else val = parts[0] || 0
+  return Math.round(Math.max(0, val) * 1000) / 1000
 }
 
 export function formatSecToTs(sec: number): string {
@@ -50,10 +52,17 @@ export function parseTranscriptText(rawInput: string, defaultSpeaker = 'Speaker'
         .trim()
       if (!body) continue
       const start = parseTimestampToSec(startRaw)
-      const end = Math.max(start + 1, parseTimestampToSec(endRaw))
-      // Merge identical consecutive auto-sub duplicates
-      if (cues.length > 0 && cues[cues.length - 1].text === body) {
-        cues[cues.length - 1].end = end
+      const rawEnd = parseTimestampToSec(endRaw)
+      const end = Math.round(Math.max(start + 0.1, rawEnd) * 1000) / 1000
+      // Only merge identical/rolling auto-caption cues when temporally adjacent (gap <= 1.5s)
+      const prev = cues[cues.length - 1]
+      if (
+        prev &&
+        start - prev.end <= 1.5 &&
+        (prev.text === body || body.startsWith(prev.text))
+      ) {
+        prev.text = body
+        prev.end = Math.max(prev.end, end)
         continue
       }
       cues.push({ start, end, speaker: defaultSpeaker, text: body })
@@ -84,6 +93,7 @@ function mergeShortCues(cues: RawCue[]): RawCue[] {
     const prev = merged[merged.length - 1]
     if (
       prev &&
+      cue.start - prev.end <= 1.5 &&
       cue.start - prev.start <= 10 &&
       prev.text.length < 110 &&
       !/[.!?]$/.test(prev.text)

@@ -42,6 +42,22 @@ If the cache misses, we fall back to the primary database.`
     expect(dataset.expressions.map((e) => e.term)).toContain('under the hood')
   })
 
+  test('preserves sub-second VTT timestamps and does not merge distant identical cues (P1-01)', () => {
+    const vtt = `WEBVTT
+
+00:00:01.900 --> 00:00:02.450
+Test.
+
+00:00:20.300 --> 00:00:21.120
+Test.`
+    const cues = parseTranscriptText(vtt)
+    expect(cues.length).toBe(2)
+    expect(cues[0].start).toBe(1.9)
+    expect(cues[0].end).toBe(2.45)
+    expect(cues[1].start).toBe(20.3)
+    expect(cues[1].end).toBe(21.12)
+  })
+
   test('parses [MM:SS] timestamp lines', () => {
     const raw = `[00:05] First sentence here.\n[00:12] Second sentence here.`
     const cues = parseTranscriptText(raw)

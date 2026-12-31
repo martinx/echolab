@@ -37,6 +37,7 @@ from build_dataset import (  # noqa: E402
     split_into_sentences,
     ts_to_sec,
 )
+from catalog_store import update_catalog_locked, upsert_video_and_dataset  # noqa: E402
 
 
 def extract_video_id(raw: str) -> str:
@@ -307,18 +308,24 @@ def parse_lex_transcript_html(raw: str) -> tuple[list[dict], list[str]]:
 
 
 def parse_vtt_file(path: str, speaker: str, chapters: list[dict]) -> list[dict]:
-    raw = open(path, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        raw = f.read().replace("\r\n", "\n")
     blocks = re.split(r"\n{2,}", raw)
     cues = []
 
-    def to_sec(t: str) -> int:
-        t = t.strip().replace(",", ".").split(".")[0]
-        parts = [int(p) for p in t.split(":")]
-        if len(parts) == 3:
-            return parts[0] * 3600 + parts[1] * 60 + parts[2]
-        if len(parts) == 2:
-            return parts[0] * 60 + parts[1]
-        return parts[0]
+    def to_sec(t: str) -> float:
+        t = t.strip().replace(",", ".")
+        parts = t.split(":")
+        try:
+            if len(parts) == 3:
+                val = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+            elif len(parts) == 2:
+                val = int(parts[0]) * 60 + float(parts[1])
+            else:
+                val = float(parts[0])
+            return round(max(0.0, val), 3)
+        except ValueError:
+            return 0.0
 
     for b in blocks:
         lines = [l.strip() for l in b.split("\n") if l.strip()]
@@ -327,15 +334,21 @@ def parse_vtt_file(path: str, speaker: str, chapters: list[dict]) -> list[dict]:
             continue
         start_s, end_s = [p.strip().split(" ")[0] for p in lines[t_idx].split("-->")[:2]]
         start = to_sec(start_s)
-        end = max(start + 1, to_sec(end_s))
+        raw_end = to_sec(end_s)
+        end = round(max(start + 0.1, raw_end), 3)
         body = " ".join(lines[t_idx + 1:])
         body = re.sub(r"<[^>]+>", "", body)
         body = html.unescape(re.sub(r"\s+", " ", body)).strip()
         if not body:
             continue
-        if cues and (cues[-1]["text"] == body or body.startswith(cues[-1]["text"])):
+        # Only merge identical/rolling auto-caption cues when temporally adjacent (gap <= 1.5s)
+        if (
+            cues
+            and (start - cues[-1]["end"]) <= 1.5
+            and (cues[-1]["text"] == body or body.startswith(cues[-1]["text"]))
+        ):
             cues[-1]["text"] = body
-            cues[-1]["end"] = end
+            cues[-1]["end"] = max(cues[-1]["end"], end)
             continue
         cues.append({"start": start, "end": end, "text": body})
 
@@ -343,6 +356,7 @@ def parse_vtt_file(path: str, speaker: str, chapters: list[dict]) -> list[dict]:
     for c in cues:
         if (
             merged
+            and (c["start"] - merged[-1]["end"]) <= 1.5
             and (c["start"] - merged[-1]["start"]) <= 11
             and len(merged[-1]["text"]) < 120
             and not re.search(r"[.!?]$", merged[-1]["text"])
@@ -354,12 +368,12 @@ def parse_vtt_file(path: str, speaker: str, chapters: list[dict]) -> list[dict]:
         else:
             merged.append(dict(c))
 
-    def chapter_for(sec: int) -> str:
+    def chapter_for(sec: float) -> str:
         if not chapters:
             return "Main Talk"
         cur = chapters[0].get("title", "Main Talk")
         for ch in chapters:
-            if sec >= int(ch.get("start_time", 0)):
+            if sec >= float(ch.get("start_time", 0)):
                 cur = ch.get("title", cur)
         return cur
 
@@ -571,19 +585,7 @@ def build_and_save(
         "recommendedStartSlice": recommended_start_slice,
     }
 
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(os.path.join(DATA_DIR, f"{vid}.json"), "w", encoding="utf-8") as f:
-        json.dump(dataset, f, ensure_ascii=False, indent=2)
-
-    cat_path = os.path.join(DATA_DIR, "videos.json")
-    catalog = {"videos": []}
-    if os.path.exists(cat_path):
-        catalog = json.loads(open(cat_path, encoding="utf-8").read())
-    videos = [v for v in catalog.get("videos", []) if v.get("id") != vid]
-    videos.insert(0, meta)
-    with open(cat_path, "w", encoding="utf-8") as f:
-        json.dump({"videos": videos}, f, ensure_ascii=False, indent=2)
-
+    upsert_video_and_dataset(DATA_DIR, meta, dataset)
     return meta, dataset
 
 
@@ -596,8 +598,8 @@ def main():
     parser.add_argument("--slice-sec", type=int, default=120)
     parser.add_argument("--ai-base-url", default="")
     parser.add_argument("--ai-model", default="")
-    parser.add_argument("--ai-api-key", default="")
     args = parser.parse_args()
+    ai_api_key = os.environ.get("ECHOLAB_AI_API_KEY", "").strip()
 
     vid = extract_video_id(args.url_or_id)
     proxy = args.proxy.strip() or None
@@ -647,20 +649,21 @@ def main():
                         recommended_start_slice=rec_slice,
                         ai_base_url=args.ai_base_url,
                         ai_model=args.ai_model,
-                        ai_api_key=args.ai_api_key,
+                        ai_api_key=ai_api_key,
                     )
                     # Point recommendedStartSlice to first non-Introduction slice
                     for idx, sl in enumerate(ds["slices"]):
                         if sl["chapter"].lower() != "introduction":
                             meta["recommendedStartSlice"] = idx
                             break
-                    # Persist updated recommendedStartSlice in catalog
-                    cat = json.loads(open(cat_path, encoding="utf-8").read())
-                    for v in cat["videos"]:
-                        if v["id"] == vid:
-                            v["recommendedStartSlice"] = meta["recommendedStartSlice"]
-                    with open(cat_path, "w", encoding="utf-8") as f:
-                        json.dump(cat, f, ensure_ascii=False, indent=2)
+                    # Persist updated recommendedStartSlice atomically under catalog lock
+                    def _patch_rec(cat: dict) -> dict:
+                        for v in cat.get("videos", []):
+                            if v.get("id") == vid:
+                                v["recommendedStartSlice"] = meta["recommendedStartSlice"]
+                        return cat
+
+                    update_catalog_locked(DATA_DIR, _patch_rec)
 
                     print(json.dumps({"ok": True, "source": "lexfridman", "meta": meta, "dataset": ds}, ensure_ascii=False))
                     return
@@ -708,7 +711,7 @@ def main():
             slice_sec=args.slice_sec,
             ai_base_url=args.ai_base_url,
             ai_model=args.ai_model,
-            ai_api_key=args.ai_api_key,
+            ai_api_key=ai_api_key,
         )
         print(json.dumps({"ok": True, "source": "yt-dlp", "meta": meta, "dataset": ds}, ensure_ascii=False))
 

@@ -1,0 +1,276 @@
+{
+  "id": "demo-welcome",
+  "youtubeId": "demo-welcome",
+  "title": "EchoLab Interactive Demo: Scaling a Distributed API & Cache Layer (MIT Original)",
+  "speakers": "Alex (Staff Engineer), Maya (Tech Lead)",
+  "accent": "US English (Demo)",
+  "durationSec": 68,
+  "durationTs": "01:08",
+  "segmentCount": 8,
+  "sliceCount": 1,
+  "expressionCount": 8,
+  "chapters": [
+    {
+      "ts": "00:00",
+      "start": 0,
+      "title": "Architecture Walkthrough & Trade-offs"
+    }
+  ],
+  "slices": [
+    {
+      "id": "slice-01",
+      "index": 0,
+      "start": 0,
+      "end": 68,
+      "startTs": "00:00",
+      "endTs": "01:08",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "segmentIds": [
+        "seg-0001",
+        "seg-0002",
+        "seg-0003",
+        "seg-0004",
+        "seg-0005",
+        "seg-0006",
+        "seg-0007",
+        "seg-0008"
+      ],
+      "expressionCount": 8
+    }
+  ],
+  "segments": [
+    {
+      "id": "seg-0001",
+      "start": 0.0,
+      "end": 8.4,
+      "ts": "00:00",
+      "speaker": "Alex",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "Welcome to EchoLab. Before you import your first YouTube talk, let's walk through how our API handles traffic spikes under the hood.",
+      "expressions": [
+        "under the hood"
+      ]
+    },
+    {
+      "id": "seg-0002",
+      "start": 8.4,
+      "end": 16.8,
+      "ts": "00:08",
+      "speaker": "Maya",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "Last quarter we ran into a serious latency bottleneck whenever two thousand workers refreshed their caches at the same time.",
+      "expressions": [
+        "bottleneck"
+      ]
+    },
+    {
+      "id": "seg-0003",
+      "start": 16.8,
+      "end": 25.5,
+      "ts": "00:16",
+      "speaker": "Alex",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "Every caching strategy comes with a clear trade-off between stale reads and database load, so we had to figure out our real SLA first.",
+      "expressions": [
+        "trade-off",
+        "figure out"
+      ]
+    },
+    {
+      "id": "seg-0004",
+      "start": 25.5,
+      "end": 34.0,
+      "ts": "00:25",
+      "speaker": "Maya",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "We set up request coalescing in the gateway so identical cache misses only hit Postgres once instead of flooding it.",
+      "expressions": [
+        "set up"
+      ]
+    },
+    {
+      "id": "seg-0005",
+      "start": 34.0,
+      "end": 42.6,
+      "ts": "00:34",
+      "speaker": "Alex",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "Notice how rate limiting and retry jitter are baked in at the client boundary rather than bolted on as an afterthought.",
+      "expressions": [
+        "baked in"
+      ]
+    },
+    {
+      "id": "seg-0006",
+      "start": 42.6,
+      "end": 51.2,
+      "ts": "00:42",
+      "speaker": "Maya",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "That small change looks boring in a unit test, yet it completely transforms tail latency when you run the service at scale.",
+      "expressions": [
+        "at scale"
+      ]
+    },
+    {
+      "id": "seg-0007",
+      "start": 51.2,
+      "end": 59.8,
+      "ts": "00:51",
+      "speaker": "Alex",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "And if the upstream cache cluster ever goes unreachable, the service can cleanly fall back to a bounded read-only snapshot.",
+      "expressions": [
+        "fall back to"
+      ]
+    },
+    {
+      "id": "seg-0008",
+      "start": 59.8,
+      "end": 68.0,
+      "ts": "00:59",
+      "speaker": "Maya",
+      "chapter": "Architecture Walkthrough & Trade-offs",
+      "text": "Try clicking any word chip below to build your wordbook, record a shadow take with V, or press Command K to import a real talk.",
+      "expressions": []
+    }
+  ],
+  "expressions": [
+    {
+      "term": "under the hood",
+      "category": "idiom",
+      "zh": "底层原理 / 内部实现机制",
+      "en": "how a system actually works internally beneath the surface",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0001",
+          "ts": "00:00",
+          "start": 0.0,
+          "speaker": "Alex",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "Welcome to EchoLab. Before you import your first YouTube talk, let's walk through how our API handles traffic spikes under the hood."
+        }
+      ]
+    },
+    {
+      "term": "bottleneck",
+      "category": "tech",
+      "zh": "性能瓶颈 / 阻塞点",
+      "en": "the single slowest component limiting overall throughput",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0002",
+          "ts": "00:08",
+          "start": 8.4,
+          "speaker": "Maya",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "Last quarter we ran into a serious latency bottleneck whenever two thousand workers refreshed their caches at the same time."
+        }
+      ]
+    },
+    {
+      "term": "trade-off",
+      "category": "tech",
+      "zh": "权衡 / 取舍",
+      "en": "a balance achieved between two desirable but incompatible properties",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0003",
+          "ts": "00:16",
+          "start": 16.8,
+          "speaker": "Alex",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "Every caching strategy comes with a clear trade-off between stale reads and database load, so we had to figure out our real SLA first."
+        }
+      ]
+    },
+    {
+      "term": "figure out",
+      "category": "phrasal",
+      "zh": "搞明白 / 想出办法",
+      "en": "to solve, understand, or determine through investigation",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0003",
+          "ts": "00:16",
+          "start": 16.8,
+          "speaker": "Alex",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "Every caching strategy comes with a clear trade-off between stale reads and database load, so we had to figure out our real SLA first."
+        }
+      ]
+    },
+    {
+      "term": "set up",
+      "category": "phrasal",
+      "zh": "搭建 / 配置好",
+      "en": "to configure and prepare a system or workflow",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0004",
+          "ts": "00:25",
+          "start": 25.5,
+          "speaker": "Maya",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "We set up request coalescing in the gateway so identical cache misses only hit Postgres once instead of flooding it."
+        }
+      ]
+    },
+    {
+      "term": "baked in",
+      "category": "idiom",
+      "zh": "原生内置的 / 与生俱来融在里面的",
+      "en": "built into the core design from the start rather than added later",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0005",
+          "ts": "00:34",
+          "start": 34.0,
+          "speaker": "Alex",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "Notice how rate limiting and retry jitter are baked in at the client boundary rather than bolted on as an afterthought."
+        }
+      ]
+    },
+    {
+      "term": "at scale",
+      "category": "tech",
+      "zh": "在大规模流量/生产环境下",
+      "en": "operating under large traffic, data volume, or fleet size",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0006",
+          "ts": "00:42",
+          "start": 42.6,
+          "speaker": "Maya",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "That small change looks boring in a unit test, yet it completely transforms tail latency when you run the service at scale."
+        }
+      ]
+    },
+    {
+      "term": "fall back to",
+      "category": "phrasal",
+      "zh": "降级回退到 / 退而求其次使用",
+      "en": "to switch safely to a backup plan when the primary path fails",
+      "count": 1,
+      "occurrences": [
+        {
+          "segId": "seg-0007",
+          "ts": "00:51",
+          "start": 51.2,
+          "speaker": "Alex",
+          "chapter": "Architecture Walkthrough & Trade-offs",
+          "text": "And if the upstream cache cluster ever goes unreachable, the service can cleanly fall back to a bounded read-only snapshot."
+        }
+      ]
+    }
+  ]
+}

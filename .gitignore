@@ -3,9 +3,11 @@ node_modules/
 dist/
 .vite/
 
-# Local user-imported video transcripts (keep catalog clean)
+# Local user-imported video transcripts (keep catalog & MIT demo clean)
 public/data/*.json
+public/data/.catalog.lock
 !public/data/videos.json
+!public/data/demo-welcome.json
 
 # Local LLM auto-discovered lexicon (grows privately, never conflicts with upstream git pull)
 lexicon/user-discovered.json
@@ -22,7 +24,11 @@ __pycache__/
 Thumbs.db
 *.log
 
-# Local secrets & environment
+# Local secrets, cookies & exported user backups
 .env
 .env.*
+cookies.txt
+*-cookies.txt
 *.cookies.txt
+echolab-backup-*.json
+echolab-wordbook-*.json

@@ -38,10 +38,21 @@ describe('shared lexicon packs and LLM promotion guardrails', () => {
     expect(stopwordsOnly.reason).toBe('stopwords_only')
 
     const tooLong = validateCandidateExpression(
-      { term: 'are you on an emotional rollercoaster ride', zh: '太长了' },
+      { term: 'are you on an emotional rollercoaster ride right now', zh: '太长了' },
       src
     )
     expect(tooLong.valid).toBe(false)
     expect(tooLong.reason).toBe('too_many_words')
+  })
+
+  it('allows valuable short tech acronyms (API/SQL/K8s) and rejects alphanumeric junk like 1234abcd (P2-02)', () => {
+    const src = 'We redesigned the API and SQL layer on K8s instead of 1234abcd.'
+    expect(validateCandidateExpression({ term: 'API', zh: '应用程序接口' }, src).valid).toBe(true)
+    expect(validateCandidateExpression({ term: 'SQL', zh: '结构化查询语言' }, src).valid).toBe(true)
+    expect(validateCandidateExpression({ term: 'K8s', zh: 'Kubernetes 编排平台' }, src).valid).toBe(true)
+
+    const junk = validateCandidateExpression({ term: '1234abcd', zh: '乱码' }, src)
+    expect(junk.valid).toBe(false)
+    expect(junk.reason).toBe('malformed_alphanumeric')
   })
 })

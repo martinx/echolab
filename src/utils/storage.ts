@@ -1,5 +1,4 @@
 import type { AppSettings, CustomWordGroup, VideoDataset, VideoMeta, WordbookEntry } from '../types'
-
 import { resolveSupportedPlaybackRate } from './playbackRate'
 
 const WORDBOOK_KEY = 'echolab_wordbook_v1'
@@ -8,6 +7,25 @@ const SETTINGS_KEY = 'echolab_settings_v1'
 const PROGRESS_KEY = 'echolab_completed_slices_v1'
 const CUSTOM_VIDEOS_META_KEY = 'echolab_custom_videos_meta_v1'
 const CUSTOM_VIDEO_DATA_PREFIX = 'echolab_custom_video_data_v1_'
+
+export interface StorageWriteResult {
+  ok: boolean
+  error?: string
+  quotaExceeded?: boolean
+}
+
+export interface CustomVideoWriteResult extends StorageWriteResult {
+  videos: VideoMeta[]
+}
+
+export interface SanitizedBackupPayload {
+  exportedAt: string
+  version: number
+  settings: Partial<AppSettings>
+  wordGroups: CustomWordGroup[]
+  wordbook: WordbookEntry[]
+  completedSlices: Record<string, boolean>
+}
 
 export const GROUP_COLORS = [
   '#f59e0b',
@@ -53,6 +71,172 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ttsOpenAiModel: 'kokoro',
   ttsOpenAiVoice: 'af_heart',
   ttsOpenAiApiKey: '',
+  strictLocalMode: false,
+}
+
+/** Explicit allowlist of non-sensitive settings safe to include in exported JSON backups. */
+const EXPORTABLE_SETTING_KEYS: Array<keyof AppSettings> = [
+  'defaultPlaybackRate',
+  'defaultLoopSentence',
+  'defaultBlindMode',
+  'abPauseMs',
+  'speechLang',
+  'autoDictionaryLookup',
+  'quickClickAddsToWordbook',
+  'targetSliceSeconds',
+  'aiEnabled',
+  'aiProvider',
+  'aiBaseUrl',
+  'aiModel',
+  'aiAutoMineSlice',
+  'aiLanguageMode',
+  'ttsEngine',
+  'ttsVoice',
+  'ttsRate',
+  'ttsOpenAiBaseUrl',
+  'ttsOpenAiModel',
+  'ttsOpenAiVoice',
+  'strictLocalMode',
+]
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; code?: number; message?: string }
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014 ||
+    /quota/i.test(String(e.message || ''))
+  )
+}
+
+function safeSetItem(key: string, value: string): StorageWriteResult {
+  try {
+    localStorage.setItem(key, value)
+    return { ok: true }
+  } catch (err) {
+    const quotaExceeded = isQuotaError(err)
+    return {
+      ok: false,
+      quotaExceeded,
+      error: quotaExceeded
+        ? '浏览器本地存储空间已满（localStorage 配额不足），请立即导出备份 JSON 并清理不常用的本地手动导入视频。'
+        : `本地存储写入失败：${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+}
+
+/**
+ * Strip all secrets and machine-local sensitive fields from settings before exporting backups.
+ * Never exports API keys, cookie file paths, or proxies containing credentials.
+ */
+export function sanitizeSettingsForBackup(settings: AppSettings): Partial<AppSettings> {
+  const safe: Partial<AppSettings> = {}
+  for (const key of EXPORTABLE_SETTING_KEYS) {
+    const val = settings[key]
+    if (key === 'aiBaseUrl' || key === 'ttsOpenAiBaseUrl') {
+      // Strip embedded URL credentials if any (e.g. https://user:pass@host)
+      const str = String(val || '')
+      ;(safe as Record<string, unknown>)[key] = str.replace(/:\/\/[^/@]+@/, '://')
+    } else {
+      ;(safe as Record<string, unknown>)[key] = val
+    }
+  }
+  return safe
+}
+
+export function validateBackupPayload(raw: unknown): {
+  ok: boolean
+  error?: string
+  data?: {
+    settings?: Partial<AppSettings>
+    wordGroups?: CustomWordGroup[]
+    wordbook?: WordbookEntry[]
+    completedSlices?: Record<string, boolean>
+  }
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: '备份文件内容不是有效的 JSON 对象。' }
+  }
+  const obj = raw as Record<string, unknown>
+  if (obj.version !== undefined && (typeof obj.version !== 'number' || obj.version > 2)) {
+    return { ok: false, error: `不支持的备份版本号：${String(obj.version)}` }
+  }
+
+  let settings: Partial<AppSettings> | undefined
+  if (obj.settings !== undefined) {
+    if (!obj.settings || typeof obj.settings !== 'object' || Array.isArray(obj.settings)) {
+      return { ok: false, error: '备份中的 settings 字段格式无效。' }
+    }
+    const rawSettings = obj.settings as Record<string, unknown>
+    settings = {}
+    for (const key of EXPORTABLE_SETTING_KEYS) {
+      if (key in rawSettings && typeof rawSettings[key] === typeof DEFAULT_SETTINGS[key]) {
+        ;(settings as Record<string, unknown>)[key] = rawSettings[key]
+      }
+    }
+  }
+
+  let wordGroups: CustomWordGroup[] | undefined
+  if (obj.wordGroups !== undefined) {
+    if (!Array.isArray(obj.wordGroups) || obj.wordGroups.length > 200) {
+      return { ok: false, error: '备份中的 wordGroups 必须是数组且不超过 200 项。' }
+    }
+    wordGroups = obj.wordGroups
+      .filter(
+        (g): g is CustomWordGroup =>
+          Boolean(g && typeof g === 'object' && typeof (g as CustomWordGroup).id === 'string' && typeof (g as CustomWordGroup).label === 'string')
+      )
+      .map((g) => ({
+        id: g.id.slice(0, 64),
+        label: g.label.slice(0, 64),
+        color: typeof g.color === 'string' ? g.color : GROUP_COLORS[0],
+        isMastered: Boolean(g.isMastered),
+      }))
+  }
+
+  let wordbook: WordbookEntry[] | undefined
+  if (obj.wordbook !== undefined) {
+    if (!Array.isArray(obj.wordbook) || obj.wordbook.length > 10000) {
+      return { ok: false, error: '备份中的 wordbook 必须是数组且不超过 10,000 项。' }
+    }
+    wordbook = obj.wordbook
+      .filter((w) => Boolean(w && typeof w === 'object' && typeof (w as WordbookEntry).term === 'string'))
+      .map((w) => normalizeWordbookEntry(w as Partial<WordbookEntry>))
+  }
+
+  let completedSlices: Record<string, boolean> | undefined
+  if (obj.completedSlices !== undefined) {
+    if (!obj.completedSlices || typeof obj.completedSlices !== 'object' || Array.isArray(obj.completedSlices)) {
+      return { ok: false, error: '备份中的 completedSlices 格式无效。' }
+    }
+    completedSlices = {}
+    for (const [k, v] of Object.entries(obj.completedSlices as Record<string, unknown>)) {
+      if (typeof v === 'boolean') completedSlices[k] = v
+    }
+  }
+
+  if (!settings && !wordGroups && !wordbook && !completedSlices) {
+    return { ok: false, error: '备份文件中未包含可恢复的 EchoLab 学习数据。' }
+  }
+
+  return { ok: true, data: { settings, wordGroups, wordbook, completedSlices } }
+}
+
+export function estimateStorageUsageKB(): number {
+  try {
+    let bytes = 0
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (!k || !k.startsWith('echolab_')) continue
+      const v = localStorage.getItem(k) || ''
+      bytes += (k.length + v.length) * 2
+    }
+    return Math.round(bytes / 1024)
+  } catch {
+    return 0
+  }
 }
 
 export function loadWordGroups(): CustomWordGroup[] {
@@ -66,12 +250,8 @@ export function loadWordGroups(): CustomWordGroup[] {
   }
 }
 
-export function saveWordGroups(groups: CustomWordGroup[]): void {
-  try {
-    localStorage.setItem(WORD_GROUPS_KEY, JSON.stringify(groups))
-  } catch {
-    // ignore
-  }
+export function saveWordGroups(groups: CustomWordGroup[]): StorageWriteResult {
+  return safeSetItem(WORD_GROUPS_KEY, JSON.stringify(groups))
 }
 
 export function loadSettings(): AppSettings {
@@ -89,12 +269,8 @@ export function loadSettings(): AppSettings {
   }
 }
 
-export function saveSettings(settings: AppSettings): void {
-  try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
-  } catch {
-    // ignore
-  }
+export function saveSettings(settings: AppSettings): StorageWriteResult {
+  return safeSetItem(SETTINGS_KEY, JSON.stringify(settings))
 }
 
 export function normalizeWordbookEntry(raw: Partial<WordbookEntry>): WordbookEntry {
@@ -126,12 +302,8 @@ export function loadWordbook(): WordbookEntry[] {
   }
 }
 
-export function saveWordbook(entries: WordbookEntry[]): void {
-  try {
-    localStorage.setItem(WORDBOOK_KEY, JSON.stringify(entries))
-  } catch {
-    // ignore
-  }
+export function saveWordbook(entries: WordbookEntry[]): StorageWriteResult {
+  return safeSetItem(WORDBOOK_KEY, JSON.stringify(entries))
 }
 
 export type ReviewRating = 'again' | 'hard' | 'good' | 'mastered'
@@ -190,12 +362,8 @@ export function loadCompletedSlices(): Record<string, boolean> {
   }
 }
 
-export function saveCompletedSlices(map: Record<string, boolean>): void {
-  try {
-    localStorage.setItem(PROGRESS_KEY, JSON.stringify(map))
-  } catch {
-    // ignore
-  }
+export function saveCompletedSlices(map: Record<string, boolean>): StorageWriteResult {
+  return safeSetItem(PROGRESS_KEY, JSON.stringify(map))
 }
 
 export function loadCustomVideosMeta(): VideoMeta[] {
@@ -209,16 +377,43 @@ export function loadCustomVideosMeta(): VideoMeta[] {
   }
 }
 
-export function saveCustomVideo(meta: VideoMeta, dataset: VideoDataset): VideoMeta[] {
-  const existing = loadCustomVideosMeta().filter((v) => v.id !== meta.id)
-  const next = [{ ...meta, isCustom: true }, ...existing]
-  try {
-    localStorage.setItem(CUSTOM_VIDEOS_META_KEY, JSON.stringify(next))
-    localStorage.setItem(CUSTOM_VIDEO_DATA_PREFIX + meta.id, JSON.stringify(dataset))
-  } catch {
-    // ignore
+/**
+ * Transactional custom video save (P0-03):
+ * Writes the large dataset body FIRST, then updates metadata catalog.
+ * If either write fails (e.g., QuotaExceededError), rolls back cleanly and returns `{ ok: false }`.
+ */
+export function saveCustomVideo(meta: VideoMeta, dataset: VideoDataset): CustomVideoWriteResult {
+  const prev = loadCustomVideosMeta()
+  const dataKey = CUSTOM_VIDEO_DATA_PREFIX + meta.id
+  const prevDatasetRaw = (() => {
+    try {
+      return localStorage.getItem(dataKey)
+    } catch {
+      return null
+    }
+  })()
+
+  // Step 1: Write large dataset first
+  const dataWrite = safeSetItem(dataKey, JSON.stringify(dataset))
+  if (!dataWrite.ok) {
+    return { ...dataWrite, videos: prev }
   }
-  return next
+
+  // Step 2: Update metadata list
+  const next = [{ ...meta, isCustom: true }, ...prev.filter((v) => v.id !== meta.id)]
+  const metaWrite = safeSetItem(CUSTOM_VIDEOS_META_KEY, JSON.stringify(next))
+  if (!metaWrite.ok) {
+    // Roll back dataset write so storage never ends up half-written
+    try {
+      if (prevDatasetRaw === null) localStorage.removeItem(dataKey)
+      else localStorage.setItem(dataKey, prevDatasetRaw)
+    } catch {
+      // best effort rollback
+    }
+    return { ...metaWrite, videos: prev }
+  }
+
+  return { ok: true, videos: next }
 }
 
 export function loadCustomVideoDataset(videoId: string): VideoDataset | null {
@@ -230,13 +425,17 @@ export function loadCustomVideoDataset(videoId: string): VideoDataset | null {
   }
 }
 
-export function deleteCustomVideo(videoId: string): VideoMeta[] {
-  const next = loadCustomVideosMeta().filter((v) => v.id !== videoId)
+export function deleteCustomVideo(videoId: string): CustomVideoWriteResult {
+  const prev = loadCustomVideosMeta()
+  const next = prev.filter((v) => v.id !== videoId)
+  const res = safeSetItem(CUSTOM_VIDEOS_META_KEY, JSON.stringify(next))
+  if (!res.ok) {
+    return { ...res, videos: prev }
+  }
   try {
-    localStorage.setItem(CUSTOM_VIDEOS_META_KEY, JSON.stringify(next))
     localStorage.removeItem(CUSTOM_VIDEO_DATA_PREFIX + videoId)
   } catch {
     // ignore
   }
-  return next
+  return { ok: true, videos: next }
 }

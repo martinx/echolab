@@ -69,9 +69,12 @@ flowchart LR
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) (`>= 1.1`)
-- *(Optional, for YouTube 1-click auto-import)* Python 3 + `yt-dlp` (`brew install yt-dlp` or `pip install yt-dlp`)
+- **Required (instant start with built-in MIT Interactive Demo)**: [Bun](https://bun.sh) (`>= 1.1`)
+- *(Optional, for YouTube 1-click auto-import)* Python 3 + `yt-dlp` (`brew install yt-dlp` on macOS, or `pip install yt-dlp` / `uvx yt-dlp` on Linux & Windows WSL). Manual `.vtt` / `.srt` paste works with zero Python dependencies.
 - *(Optional, for local AI coach)* [Ollama](https://ollama.com)
+- *(Optional, for Microsoft Edge Neural TTS)* `edge-tts` (`pip install edge-tts` or `uvx edge-tts`); falls back to local browser speech or self-hosted Kokoro TTS automatically.
+
+> Open **Settings (`,`) → Backup & Health** anytime to inspect live environment diagnostics (`✓` / `○`) for Python, `yt-dlp`, `edge-tts`, and Ollama.
 
 ### 1. Install & Run
 
@@ -117,18 +120,29 @@ Then open **Settings (`,`) → AI Model**, click **Detect Local Models & Test**,
 
 ---
 
-## Privacy & Local-First Design
+## Privacy & Data Flow Transparency
 
-- All wordbook entries, SRS review schedules, slice progress, AI caches, and optional API keys stay strictly inside your browser's `localStorage` and local `public/data/`.
-- Zero telemetry, zero cloud lock-in, and zero third-party copyrighted transcripts bundled in this repository.
+Local-first learning. Your study data stays on your device. Optional online services are clearly identified and configurable.
+
+| Feature | Where Data Is Processed |
+| :--- | :--- |
+| Wordbook, SRS schedule, slice progress, settings | Local browser `localStorage` (exported JSON backups automatically strip API keys, cookie paths, and proxy credentials) |
+| Local AI Coach (`Ollama`) / Local `Kokoro` TTS | Your local machine or self-hosted model endpoint |
+| Edge Neural TTS *(optional)* | Microsoft Edge online speech synthesis service |
+| Dictionary IPA & definitions *(optional)* | Third-party dictionary API (`dictionaryapi.dev`) |
+| YouTube video player *(for imported videos)* | YouTube official IFrame (the built-in MIT Demo requires no YouTube network access) |
+
+- Enable **Settings → Strict Local Mode** to centrally disable online dictionary lookups and Microsoft Edge online TTS.
+- Zero telemetry, zero cloud accounts, and zero third-party copyrighted transcripts bundled in this repository (only an original MIT-licensed demo lesson is included).
 
 ---
 
 ## Development & Testing
 
 ```bash
-bun test        # Run unit tests
-bun run build   # TypeScript typecheck + production Vite bundle
+bun test                                          # Run TypeScript unit & regression tests
+python3 -m unittest discover -s scripts -p "test_*.py"  # Run Python catalog & subtitle tests
+bun run build                                     # TypeScript typecheck + production Vite bundle
 ```
 
 ---

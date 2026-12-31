@@ -55,9 +55,12 @@
 
 ### 环境要求
 
-- [Bun](https://bun.sh)（`>= 1.1`）
-- *（可选，用于 YouTube 一键导入）* Python 3 + `yt-dlp`（`brew install yt-dlp` 或 `pip install yt-dlp`）
-- *（可选，用于本地 AI 助教）* [Ollama](https://ollama.com)
+- **必需（启动即可体验内置原创 MIT 演练课程）**：[Bun](https://bun.sh)（`>= 1.1`）
+- *（可选，用于 YouTube 一键导入）* Python 3 + `yt-dlp`（macOS：`brew install yt-dlp`；Linux / Windows WSL：`pip install yt-dlp` 或 `uvx`）；不安装时仍可直接手动粘贴 `.vtt` / `.srt` 字幕。
+- *（可选，用于本机 AI 助教）* [Ollama](https://ollama.com)
+- *（可选，用于 Microsoft Edge 神经语音）* `edge-tts`（`pip install edge-tts` 或 `uvx`）；未安装时自动回退至浏览器语音或你自建的本机 Kokoro 服务。
+
+> 随时打开右上角 **设置（`,`）→ 备份恢复** 即可查看 **本地环境诊断**，一目了然看到各可选依赖的状态。
 
 ### 1. 安装并启动
 
@@ -101,7 +104,18 @@ ollama pull gemma3:12b
 
 ---
 
-## 隐私与开源协议
+## 隐私边界与数据流说明
 
-- 所有词本、复习进度、AI 缓存及可选 API Key 均只保存在本机浏览器 `localStorage` 与本地目录中，无任何数据上报；仓库内不包含任何第三方受版权保护的完整播客字幕。
+本地优先学习：你的词本、复习进度与学习记录保留在本机，可选联网服务均清晰标注并可在设置中关闭。
+
+| 功能模块 | 数据处理位置 |
+| :--- | :--- |
+| 词本、复习进度、切分状态、设置 | 本地浏览器 `localStorage`（导出 JSON 备份自动剔除 API Key、Cookie 路径与代理凭据） |
+| 本机 Ollama / 自建 Kokoro 语音 | 你本机或自建的模型服务器 |
+| Edge Neural 神经语音 *（可选）* | Microsoft Edge 在线语音合成服务 |
+| 在线音标与英英词典 *（可选）* | 第三方词典 API（`dictionaryapi.dev`） |
+| YouTube 视频播放 *（导入视频时）* | YouTube 官方播放器（内置 MIT 演练课程无需访问 YouTube） |
+
+- 在 **设置 → 播放与跟读** 中可一键开启 **「严格本地模式」**，集中关闭在线词典与 Microsoft Edge 在线语音。
+- 零遥测上报、零账号绑定；公开仓库仅包含原创 MIT 演练课程，不包含第三方受版权保护的完整播客字幕。
 - 本项目基于 [MIT License](./LICENSE) 开源。

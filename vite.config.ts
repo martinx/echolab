@@ -1,19 +1,174 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { validateLexiconCandidate } from './src/utils/lexiconValidator'
 
-const LEXICON_STOPWORDS = new Set([
-  'the', 'a', 'an', 'and', 'or', 'but', 'if', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
-  'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this',
-  'that', 'these', 'those', 'i', 'you', 'he', 'she', 'we', 'they', 'me', 'him', 'her', 'us',
-  'them', 'my', 'your', 'his', 'our', 'their', 'so', 'just', 'like', 'very', 'really',
-  'actually', 'basically', 'well', 'yeah', 'yes', 'no', 'not', 'then', 'than', 'more', 'some',
-  'any', 'all', 'one', 'two', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would',
-  'can', 'could', 'should', 'there', 'here', 'when', 'where', 'what', 'which', 'who', 'how',
-])
+const MAX_BODY_BYTES = 256 * 1024 // 256 KB request body cap (P2-01)
+const MAX_SUBPROCESS_OUTPUT_BYTES = 4 * 1024 * 1024 // 4 MB stdout/stderr cap
+
+class HttpError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+function readJsonBody(req: NodeJS.ReadableStream): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let body = ''
+    let bytes = 0
+    let failed = false
+    req.on('data', (chunk: Buffer | string) => {
+      if (failed) return
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      bytes += buf.length
+      if (bytes > MAX_BODY_BYTES) {
+        failed = true
+        reject(new HttpError(413, 'Request body exceeds 256 KB limit'))
+        return
+      }
+      body += buf.toString('utf-8')
+    })
+    req.on('end', () => {
+      if (failed) return
+      try {
+        resolve(body ? (JSON.parse(body) as Record<string, unknown>) : {})
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON request body'))
+      }
+    })
+    req.on('error', (err) => {
+      if (!failed) {
+        failed = true
+        reject(err)
+      }
+    })
+  })
+}
+
+function sendJson(
+  res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (s: string) => void },
+  status: number,
+  data: unknown
+) {
+  res.statusCode = status
+  res.setHeader('Content-Type', 'application/json')
+  res.end(JSON.stringify(data))
+}
+
+function normalizeBaseUrl(raw?: string): string {
+  const base = (raw || 'http://127.0.0.1:11434/v1').trim().replace(/\/+$/, '')
+  return base || 'http://127.0.0.1:11434/v1'
+}
+
+function buildCrossPlatformPath(): string {
+  const home = process.env.HOME || process.env.USERPROFILE || ''
+  const extra =
+    process.platform === 'win32'
+      ? [path.join(home, '.local', 'bin')]
+      : [path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  return [...extra.filter(Boolean), process.env.PATH || ''].join(path.delimiter)
+}
+
+function resolveBinary(name: string): string | null {
+  const home = process.env.HOME || process.env.USERPROFILE || ''
+  const ext = process.platform === 'win32' ? '.exe' : ''
+  const candidates = [
+    path.join(home, '.local', 'bin', `${name}${ext}`),
+    ...(process.platform === 'win32'
+      ? []
+      : [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, `/usr/bin/${name}`]),
+  ]
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c
+  }
+  const checker = process.platform === 'win32' ? 'where' : 'which'
+  const probe = spawnSync(checker, [name], {
+    env: { ...process.env, PATH: buildCrossPlatformPath() },
+    encoding: 'utf-8',
+    timeout: 2000,
+  })
+  if (probe.status === 0 && probe.stdout) {
+    const first = probe.stdout.trim().split(/\r?\n/)[0]?.trim()
+    if (first) return first
+  }
+  return null
+}
+
+function atomicWriteJsonFile(targetPath: string, data: unknown) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8')
+    fs.renameSync(tmpPath, targetPath)
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup error
+    }
+    throw err
+  }
+}
+
+/** Unified subprocess runner with startup error handling, hard timeout, and output bounds (P1-09). */
+function runSubprocess(params: {
+  bin: string
+  args: string[]
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  timeoutMs: number
+}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(params.bin, params.args, {
+      cwd: params.cwd,
+      env: params.env || { ...process.env, PATH: buildCrossPlatformPath() },
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let settled = false
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        child.kill('SIGTERM')
+        setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // ignore
+          }
+        }, 1500)
+      } catch {
+        // ignore
+      }
+    }, params.timeoutMs)
+
+    child.stdout.on('data', (d: Buffer) => {
+      if (stdout.length < MAX_SUBPROCESS_OUTPUT_BYTES) stdout += d.toString('utf-8')
+    })
+    child.stderr.on('data', (d: Buffer) => {
+      if (stderr.length < MAX_SUBPROCESS_OUTPUT_BYTES) stderr += d.toString('utf-8')
+    })
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(err)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr, timedOut })
+    })
+  })
+}
 
 interface StoredUserLexiconEntry {
   term: string
@@ -31,7 +186,13 @@ interface StoredUserLexiconEntry {
 function readLexiconState(cwd: string) {
   const packsDir = path.resolve(cwd, 'lexicon/packs')
   const userPath = path.resolve(cwd, 'lexicon/user-discovered.json')
-  const packs: Array<{ id: string; name: string; description: string; license: string; count: number }> = []
+  const packs: Array<{
+    id: string
+    name: string
+    description: string
+    license: string
+    count: number
+  }> = []
   const builtinTerms = new Set<string>()
 
   if (fs.existsSync(packsDir)) {
@@ -82,51 +243,74 @@ function readLexiconState(cwd: string) {
 }
 
 function writeUserLexicon(userPath: string, entries: StoredUserLexiconEntry[]) {
-  fs.mkdirSync(path.dirname(userPath), { recursive: true })
-  const payload = {
+  atomicWriteJsonFile(userPath, {
     id: 'user-discovered',
     name: 'Local AI Auto-Discovered Lexicon',
     description:
       'Automatically accumulated by your local LLM while studying videos. Ignored by Git so upstream updates never conflict.',
     entries,
-  }
-  const tmpPath = `${userPath}.tmp`
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8')
-  fs.renameSync(tmpPath, userPath)
-}
-
-function readJsonBody(req: NodeJS.ReadableStream): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    let body = ''
-    req.on('data', (chunk) => {
-      body += chunk.toString()
-    })
-    req.on('end', () => {
-      try {
-        resolve(body ? (JSON.parse(body) as Record<string, unknown>) : {})
-      } catch (e) {
-        reject(e)
-      }
-    })
-    req.on('error', reject)
   })
 }
 
-function sendJson(res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (s: string) => void }, status: number, data: unknown) {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json')
-  res.end(JSON.stringify(data))
-}
+// Server-side in-flight TTS deduplication (P1-08) & catalog mutex (P0-01)
+const inFlightTts = new Map<string, Promise<Buffer>>()
+let catalogWriteChain: Promise<void> = Promise.resolve()
 
-function normalizeBaseUrl(raw?: string): string {
-  const base = (raw || 'http://127.0.0.1:11434/v1').trim().replace(/\/+$/, '')
-  return base || 'http://127.0.0.1:11434/v1'
+function withCatalogWriteLock<T>(fn: () => Promise<T> | T): Promise<T> {
+  const run = catalogWriteChain.then(() => fn())
+  catalogWriteChain = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
 }
 
 function localApiPlugin(): Plugin {
   return {
     name: 'echolab-local-api',
     configureServer(server) {
+      // 0. Environment Health Diagnostics Endpoint (P1-11)
+      server.middlewares.use('/api/health', async (req, res) => {
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || resolveBinary('python')
+        const ytdlpBin = resolveBinary('yt-dlp')
+        const uvxBin = resolveBinary('uvx')
+        const edgeTtsBin = resolveBinary('edge-tts')
+
+        let ollamaRunning = false
+        let ollamaModels: string[] = []
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 1500)
+        try {
+          const r = await fetch('http://127.0.0.1:11434/api/tags', { signal: ctrl.signal })
+          if (r.ok) {
+            const j = (await r.json()) as { models?: Array<{ name?: string }> }
+            ollamaRunning = true
+            ollamaModels = (j.models || []).map((m) => m.name || '').filter(Boolean)
+          }
+        } catch {
+          ollamaRunning = false
+        } finally {
+          clearTimeout(timer)
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          platform: process.platform,
+          capabilities: {
+            coreWorkspace: true,
+            python: Boolean(pythonBin),
+            youtubeImporter: Boolean(pythonBin && (ytdlpBin || uvxBin)),
+            neuralTts: Boolean(edgeTtsBin || uvxBin),
+            ollama: ollamaRunning,
+            ollamaModels,
+          },
+        })
+      })
+
       // 1. Local YouTube Auto-Import API
       server.middlewares.use('/api/import-youtube', async (req, res) => {
         if (req.method !== 'POST') {
@@ -150,6 +334,7 @@ function localApiPlugin(): Plugin {
             return
           }
 
+          const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || 'python3'
           const scriptPath = path.resolve(process.cwd(), 'scripts/auto_import.py')
           const args = [scriptPath, urlOrId]
           if (payload.proxy) args.push('--proxy', payload.proxy)
@@ -158,42 +343,40 @@ function localApiPlugin(): Plugin {
           if (payload.sliceSec) args.push('--slice-sec', String(payload.sliceSec))
           if (payload.aiBaseUrl) args.push('--ai-base-url', payload.aiBaseUrl)
           if (payload.aiModel) args.push('--ai-model', payload.aiModel)
-          if (payload.aiApiKey) args.push('--ai-api-key', payload.aiApiKey)
 
-          const extraPaths = [
-            `${process.env.HOME || ''}/.local/bin`,
-            '/opt/homebrew/bin',
-            '/usr/local/bin',
-          ]
-          const mergedPath = [...extraPaths, process.env.PATH || ''].join(':')
+          // Pass API key strictly via process env, never via CLI argv (P0-02)
+          const childEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            PATH: buildCrossPlatformPath(),
+          }
+          if (payload.aiApiKey) {
+            childEnv.ECHOLAB_AI_API_KEY = String(payload.aiApiKey).trim()
+          }
 
-          const pythonBin = process.env.PYTHON_BIN || 'python3'
-          const child = spawn(pythonBin, args, {
+          const result = await runSubprocess({
+            bin: pythonBin,
+            args,
             cwd: process.cwd(),
-            env: { ...process.env, PATH: mergedPath },
+            env: childEnv,
+            timeoutMs: 180000,
           })
 
-          let out = ''
-          let err = ''
-          child.stdout.on('data', (d) => {
-            out += d.toString()
-          })
-          child.stderr.on('data', (d) => {
-            err += d.toString()
-          })
-          child.on('close', (code) => {
-            try {
-              const parsed = JSON.parse(out.trim())
-              sendJson(res, parsed.ok ? 200 : 400, parsed)
-            } catch {
-              sendJson(res, code === 0 ? 200 : 500, {
-                ok: false,
-                error: (err || out || '自动导入失败，请检查网络或代理设置').slice(-400),
-              })
-            }
-          })
+          if (result.timedOut) {
+            sendJson(res, 504, { ok: false, error: 'YouTube 自动导入超时（180s），请检查网络或代理配置。' })
+            return
+          }
+          try {
+            const parsed = JSON.parse(result.stdout.trim())
+            sendJson(res, parsed.ok ? 200 : 400, parsed)
+          } catch {
+            sendJson(res, result.code === 0 ? 200 : 500, {
+              ok: false,
+              error: (result.stderr || result.stdout || '自动导入失败，请确认已安装 python3 与 yt-dlp').slice(-400),
+            })
+          }
         } catch (e) {
-          sendJson(res, 400, { ok: false, error: String(e) })
+          const status = e instanceof HttpError ? e.status : 500
+          sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(e) })
         }
       })
 
@@ -203,20 +386,19 @@ function localApiPlugin(): Plugin {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
           return
         }
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 8000)
         try {
           const payload = (await readJsonBody(req)) as { baseUrl?: string; apiKey?: string }
           const baseUrl = normalizeBaseUrl(payload.baseUrl)
           const headers: Record<string, string> = {}
           if (payload.apiKey) headers.Authorization = `Bearer ${payload.apiKey.trim()}`
 
-          const ctrl = new AbortController()
-          const timer = setTimeout(() => ctrl.abort(), 6000)
           const upstream = await fetch(`${baseUrl}/models`, {
             method: 'GET',
             headers,
             signal: ctrl.signal,
           })
-          clearTimeout(timer)
 
           if (!upstream.ok) {
             const text = await upstream.text().catch(() => '')
@@ -244,22 +426,28 @@ function localApiPlugin(): Plugin {
 
           sendJson(res, 200, { ok: true, models })
         } catch (e) {
+          const status = e instanceof HttpError ? e.status : 502
           const msg = e instanceof Error ? e.message : String(e)
-          sendJson(res, 502, {
+          sendJson(res, status, {
             ok: false,
             error: `无法连接本地或云端模型服务（请确认 Ollama 已启动，或检查 Base URL）：${msg}`,
           })
+        } finally {
+          clearTimeout(timer)
         }
       })
 
-      // 3. Local / OpenAI-Compatible AI Chat Completions Proxy (zero CORS, unified Ollama/Cloud)
+      // 3. Local / OpenAI-Compatible AI Chat Completions Proxy
       server.middlewares.use('/api/ai/chat', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
           return
         }
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 120000)
         try {
           const payload = (await readJsonBody(req)) as {
+            provider?: 'ollama' | 'openai-compat'
             baseUrl?: string
             apiKey?: string
             model?: string
@@ -269,22 +457,18 @@ function localApiPlugin(): Plugin {
           }
 
           const baseUrl = normalizeBaseUrl(payload.baseUrl)
-          const model = (payload.model || 'qwen2.5:7b').trim()
+          const model = (payload.model || 'qwen3.5:9b').trim()
           const messages = Array.isArray(payload.messages) ? payload.messages : []
           if (!model || messages.length === 0) {
             sendJson(res, 400, { ok: false, error: '缺少模型名称或提示词消息' })
             return
           }
 
-          const isOllamaLocal = /127\.0\.0\.1:11434|localhost:11434/i.test(baseUrl)
+          const isOllamaProvider =
+            payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434/i.test(baseUrl)
           const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
 
-          const ctrl = new AbortController()
-          const timer = setTimeout(() => ctrl.abort(), 120000)
-
-          // For local Ollama Qwen3 / Qwen3.5 thinking models, use native /api/chat with `think: false`
-          // so structured JSON responses stay fast (1-3s) instead of burning tokens in hidden reasoning.
-          if (isOllamaLocal && isThinkingModel) {
+          if (isOllamaProvider && isThinkingModel) {
             const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
             const nativeBody: Record<string, unknown> = {
               model,
@@ -295,16 +479,14 @@ function localApiPlugin(): Plugin {
                 temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
               },
             }
-            if (payload.jsonMode) {
-              nativeBody.format = 'json'
-            }
+            if (payload.jsonMode) nativeBody.format = 'json'
+
             const upstream = await fetch(`${ollamaOrigin}/api/chat`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(nativeBody),
               signal: ctrl.signal,
             })
-            clearTimeout(timer)
             if (!upstream.ok) {
               const text = await upstream.text().catch(() => '')
               sendJson(res, upstream.status, {
@@ -334,9 +516,7 @@ function localApiPlugin(): Plugin {
             temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
             stream: false,
           }
-          if (payload.jsonMode) {
-            reqBody.response_format = { type: 'json_object' }
-          }
+          if (payload.jsonMode) reqBody.response_format = { type: 'json_object' }
 
           const upstream = await fetch(`${baseUrl}/chat/completions`, {
             method: 'POST',
@@ -344,8 +524,6 @@ function localApiPlugin(): Plugin {
             body: JSON.stringify(reqBody),
             signal: ctrl.signal,
           })
-          clearTimeout(timer)
-
           if (!upstream.ok) {
             const text = await upstream.text().catch(() => '')
             sendJson(res, upstream.status, {
@@ -359,22 +537,24 @@ function localApiPlugin(): Plugin {
             choices?: Array<{ message?: { content?: string } }>
             model?: string
           }
-          const content = json.choices?.[0]?.message?.content ?? ''
           sendJson(res, 200, {
             ok: true,
-            content,
+            content: json.choices?.[0]?.message?.content ?? '',
             model: json.model || model,
           })
         } catch (e) {
+          const status = e instanceof HttpError ? e.status : 502
           const msg = e instanceof Error ? e.message : String(e)
-          sendJson(res, 502, {
+          sendJson(res, status, {
             ok: false,
             error: `连接模型服务超时或失败（请确认 Ollama 正在运行）：${msg}`,
           })
+        } finally {
+          clearTimeout(timer)
         }
       })
 
-      // 4. Local Extensible Lexicon API (Layer 1 packs/*.json + gitignored Layer 2 user-discovered.json)
+      // 4. Local Extensible Lexicon API (uses shared validateLexiconCandidate from src/utils/lexiconValidator.ts)
       server.middlewares.use('/api/lexicon/upsert', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
@@ -398,87 +578,76 @@ function localApiPlugin(): Plugin {
           const videoId = String(payload.videoId || '')
           const model = String(payload.model || 'local-llm')
 
-          const state = readLexiconState(process.cwd())
-          const userMap = new Map<string, StoredUserLexiconEntry>()
-          state.userEntries.forEach((e) => userMap.set(e.term.toLowerCase(), e))
+          const summary = await withCatalogWriteLock(() => {
+            const state = readLexiconState(process.cwd())
+            const userMap = new Map<string, StoredUserLexiconEntry>()
+            state.userEntries.forEach((e) => userMap.set(e.term.toLowerCase(), e))
 
-          let added = 0
-          let updated = 0
-          let skipped = 0
-          const now = Date.now()
+            let added = 0
+            let updated = 0
+            let skipped = 0
+            const now = Date.now()
 
-          for (const raw of incoming) {
-            const cleaned = String(raw?.term || '')
-              .trim()
-              .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
-              .replace(/\s+/g, ' ')
-            const zh = String(raw?.zh || '').trim()
-            const en = String(raw?.en || '').trim()
-            const words = cleaned.toLowerCase().split(/\s+/).filter(Boolean)
+            for (const raw of incoming) {
+              const check = validateLexiconCandidate(
+                { term: raw?.term, zh: raw?.zh },
+                sourceText
+              )
+              if (!check.valid || !check.normalizedTerm) {
+                skipped++
+                continue
+              }
+              const cleaned = check.normalizedTerm
+              const key = cleaned.toLowerCase()
+              if (state.builtinTerms.has(key)) {
+                skipped++
+                continue
+              }
 
-            const validLen = cleaned.length >= 3 && cleaned.length <= 42 && /[a-zA-Z]{2,}/.test(cleaned)
-            const validWords =
-              words.length >= 1 &&
-              words.length <= 5 &&
-              !words.every((w) => LEXICON_STOPWORDS.has(w)) &&
-              !(words.length === 1 && cleaned.length < 4)
+              const zh = String(raw?.zh || '').trim()
+              const en = String(raw?.en || '').trim()
+              const rawCat = String(raw?.category || 'idiom').toLowerCase()
+              const category =
+                rawCat === 'idiom' || rawCat === 'phrasal' || rawCat === 'tech' || rawCat === 'slang'
+                  ? rawCat
+                  : 'idiom'
 
-            let inSource = true
-            if (sourceText.trim()) {
-              const rx = new RegExp(`\\b${cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
-              inSource = rx.test(sourceText)
+              const existing = userMap.get(key)
+              if (existing) {
+                existing.seenCount = (existing.seenCount || 1) + 1
+                existing.updatedAt = now
+                if (!existing.en && en) existing.en = en
+                updated++
+              } else {
+                userMap.set(key, {
+                  term: cleaned,
+                  category,
+                  zh,
+                  en,
+                  source: 'ai',
+                  model,
+                  seenCount: 1,
+                  firstSeenVideo: videoId || undefined,
+                  updatedAt: now,
+                  whyImportant: raw?.whyImportant ? String(raw.whyImportant).trim() : undefined,
+                })
+                added++
+              }
             }
 
-            const key = cleaned.toLowerCase()
-            if (!validLen || !validWords || !zh || !inSource || state.builtinTerms.has(key)) {
-              skipped++
-              continue
+            const nextEntries = Array.from(userMap.values()).sort(
+              (a, b) => (b.seenCount || 1) - (a.seenCount || 1) || b.updatedAt - a.updatedAt
+            )
+            if (added > 0 || updated > 0) {
+              writeUserLexicon(state.userPath, nextEntries)
             }
-
-            const rawCat = String(raw?.category || 'idiom').toLowerCase()
-            const category =
-              rawCat === 'idiom' || rawCat === 'phrasal' || rawCat === 'tech' || rawCat === 'slang'
-                ? rawCat
-                : 'idiom'
-
-            const existing = userMap.get(key)
-            if (existing) {
-              existing.seenCount = (existing.seenCount || 1) + 1
-              existing.updatedAt = now
-              if (!existing.en && en) existing.en = en
-              updated++
-            } else {
-              userMap.set(key, {
-                term: cleaned,
-                category,
-                zh,
-                en,
-                source: 'ai',
-                model,
-                seenCount: 1,
-                firstSeenVideo: videoId || undefined,
-                updatedAt: now,
-                whyImportant: raw?.whyImportant ? String(raw.whyImportant).trim() : undefined,
-              })
-              added++
-            }
-          }
-
-          const nextEntries = Array.from(userMap.values()).sort(
-            (a, b) => (b.seenCount || 1) - (a.seenCount || 1) || b.updatedAt - a.updatedAt
-          )
-          if (added > 0 || updated > 0) {
-            writeUserLexicon(state.userPath, nextEntries)
-          }
-          sendJson(res, 200, {
-            ok: true,
-            added,
-            updated,
-            skipped,
-            userCount: nextEntries.length,
+            return { added, updated, skipped, userCount: nextEntries.length }
           })
+
+          sendJson(res, 200, { ok: true, ...summary })
         } catch (e) {
-          sendJson(res, 400, { ok: false, error: String(e) })
+          const status = e instanceof HttpError ? e.status : 400
+          sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(e) })
         }
       })
 
@@ -490,45 +659,52 @@ function localApiPlugin(): Plugin {
         try {
           const payload = (await readJsonBody(req)) as { term?: string }
           const key = String(payload.term || '').trim().toLowerCase()
-          const state = readLexiconState(process.cwd())
-          const nextEntries = state.userEntries.filter((e) => e.term.toLowerCase() !== key)
-          writeUserLexicon(state.userPath, nextEntries)
-          sendJson(res, 200, { ok: true, userCount: nextEntries.length })
+          const userCount = await withCatalogWriteLock(() => {
+            const state = readLexiconState(process.cwd())
+            const nextEntries = state.userEntries.filter((e) => e.term.toLowerCase() !== key)
+            writeUserLexicon(state.userPath, nextEntries)
+            return nextEntries.length
+          })
+          sendJson(res, 200, { ok: true, userCount })
         } catch (e) {
-          sendJson(res, 400, { ok: false, error: String(e) })
+          const status = e instanceof HttpError ? e.status : 400
+          sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(e) })
         }
       })
 
-      server.middlewares.use('/api/lexicon/reindex', (req, res) => {
+      server.middlewares.use('/api/lexicon/reindex', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
           return
         }
-        const scriptPath = path.resolve(process.cwd(), 'scripts/reindex_datasets.py')
-        const pythonBin = process.env.PYTHON_BIN || 'python3'
-        const child = spawn(pythonBin, [scriptPath], { cwd: process.cwd() })
-        let out = ''
-        let err = ''
-        child.stdout.on('data', (d) => {
-          out += d.toString()
-        })
-        child.stderr.on('data', (d) => {
-          err += d.toString()
-        })
-        child.on('close', (code) => {
+        try {
+          const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || 'python3'
+          const scriptPath = path.resolve(process.cwd(), 'scripts/reindex_datasets.py')
+          const result = await runSubprocess({
+            bin: pythonBin,
+            args: [scriptPath],
+            cwd: process.cwd(),
+            timeoutMs: 45000,
+          })
+          if (result.timedOut) {
+            sendJson(res, 504, { ok: false, error: '重扫视频索引超时（45s）' })
+            return
+          }
           try {
-            const parsed = JSON.parse(out.trim())
+            const parsed = JSON.parse(result.stdout.trim())
             sendJson(res, parsed.ok ? 200 : 500, parsed)
           } catch {
-            sendJson(res, code === 0 ? 200 : 500, {
+            sendJson(res, result.code === 0 ? 200 : 500, {
               ok: false,
-              error: (err || out || '重扫索引失败').slice(-300),
+              error: (result.stderr || result.stdout || '重扫索引失败').slice(-300),
             })
           }
-        })
+        } catch (e) {
+          sendJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
+        }
       })
 
-      // 5. Update video metadata (title / speakers / accent / tags) in local public/data
+      // 5. Update video metadata atomically with 404 on missing video (P0-01, P1-10)
       server.middlewares.use('/api/videos/update-meta', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
@@ -547,53 +723,69 @@ function localApiPlugin(): Plugin {
             sendJson(res, 400, { ok: false, error: '无效的视频 ID' })
             return
           }
-          const dataDir = path.resolve(process.cwd(), 'public/data')
-          const catPath = path.join(dataDir, 'videos.json')
-          const dsPath = path.join(dataDir, `${id}.json`)
 
-          const cleanTitle = String(payload.title || '').trim()
-          const cleanSpeakers = String(payload.speakers || '').trim()
-          const cleanAccent = String(payload.accent || '').trim()
-          const cleanTags = Array.isArray(payload.tags)
-            ? payload.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
-            : []
+          const result = await withCatalogWriteLock(() => {
+            const dataDir = path.resolve(process.cwd(), 'public/data')
+            const catPath = path.join(dataDir, 'videos.json')
+            const dsPath = path.join(dataDir, `${id}.json`)
 
-          let updatedMeta: Record<string, unknown> | null = null
-          if (fs.existsSync(catPath)) {
-            const cat = JSON.parse(fs.readFileSync(catPath, 'utf-8')) as {
-              videos?: Array<Record<string, unknown>>
-            }
-            if (Array.isArray(cat.videos)) {
-              cat.videos = cat.videos.map((v) => {
-                if (v.id !== id) return v
-                updatedMeta = {
-                  ...v,
-                  title: cleanTitle || v.title,
-                  speakers: cleanSpeakers || v.speakers,
-                  accent: cleanAccent || v.accent,
-                  tags: cleanTags.length ? cleanTags : v.tags,
+            const cleanTitle = String(payload.title || '').trim()
+            const cleanSpeakers = String(payload.speakers || '').trim()
+            const cleanAccent = String(payload.accent || '').trim()
+            const cleanTags = Array.isArray(payload.tags)
+              ? payload.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
+              : []
+
+            let updatedMeta: Record<string, unknown> | null = null
+            if (fs.existsSync(catPath)) {
+              const cat = JSON.parse(fs.readFileSync(catPath, 'utf-8')) as {
+                videos?: Array<Record<string, unknown>>
+              }
+              if (Array.isArray(cat.videos)) {
+                cat.videos = cat.videos.map((v) => {
+                  if (v.id !== id) return v
+                  updatedMeta = {
+                    ...v,
+                    title: cleanTitle || v.title,
+                    speakers: cleanSpeakers || v.speakers,
+                    accent: cleanAccent || v.accent,
+                    tags: cleanTags.length ? cleanTags : v.tags,
+                  }
+                  return updatedMeta
+                })
+                if (updatedMeta) {
+                  atomicWriteJsonFile(catPath, cat)
                 }
-                return updatedMeta
-              })
-              fs.writeFileSync(catPath, JSON.stringify(cat, null, 2), 'utf-8')
+              }
             }
-          }
 
-          if (fs.existsSync(dsPath)) {
-            const ds = JSON.parse(fs.readFileSync(dsPath, 'utf-8')) as Record<string, unknown>
-            if (cleanTitle) ds.title = cleanTitle
-            if (cleanSpeakers) ds.speakers = cleanSpeakers
-            if (cleanAccent) ds.accent = cleanAccent
-            fs.writeFileSync(dsPath, JSON.stringify(ds, null, 2), 'utf-8')
-          }
+            if (!updatedMeta) {
+              return null
+            }
 
-          sendJson(res, 200, { ok: true, meta: updatedMeta })
+            if (fs.existsSync(dsPath)) {
+              const ds = JSON.parse(fs.readFileSync(dsPath, 'utf-8')) as Record<string, unknown>
+              if (cleanTitle) ds.title = cleanTitle
+              if (cleanSpeakers) ds.speakers = cleanSpeakers
+              if (cleanAccent) ds.accent = cleanAccent
+              atomicWriteJsonFile(dsPath, ds)
+            }
+
+            return updatedMeta
+          })
+
+          if (!result) {
+            sendJson(res, 404, { ok: false, error: `未找到视频元数据：${id}` })
+            return
+          }
+          sendJson(res, 200, { ok: true, meta: result })
         } catch (e) {
-          sendJson(res, 500, { ok: false, error: String(e) })
+          const status = e instanceof HttpError ? e.status : 500
+          sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(e) })
         }
       })
 
-      // 6. Local Neural TTS Gateway (/api/tts) — Edge Neural TTS & OpenAI/Kokoro-Compatible with disk MP3 cache
+      // 6. Local Neural TTS Gateway (/api/tts) with provider-isolated cache, in-flight dedup & temp cleanup (P1-08, P1-09)
       server.middlewares.use('/api/tts', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Method not allowed' })
@@ -626,12 +818,19 @@ function localApiPlugin(): Plugin {
             ? String(payload.rate)
             : '+0%'
           const openaiModel = String(payload.openaiModel || 'kokoro').trim()
+          const safeBase =
+            engine === 'openai-compat'
+              ? normalizeBaseUrl(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1').replace(
+                  /:\/\/[^/@]+@/,
+                  '://'
+                )
+              : 'edge'
 
           const cacheDir = path.resolve(process.cwd(), '.cache/tts')
           fs.mkdirSync(cacheDir, { recursive: true })
           const hash = crypto
             .createHash('sha256')
-            .update(`${engine}|${openaiModel}|${voice}|${rate}|${text}`)
+            .update(`${engine}|${safeBase}|${openaiModel}|${voice}|${rate}|${text}`)
             .digest('hex')
             .slice(0, 24)
           const cacheFile = path.join(cacheDir, `${hash}.mp3`)
@@ -644,101 +843,118 @@ function localApiPlugin(): Plugin {
             return
           }
 
-          if (engine === 'openai-compat') {
-            const base = normalizeBaseUrl(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1')
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-            if (payload.openaiApiKey) {
-              headers.Authorization = `Bearer ${payload.openaiApiKey.trim()}`
-            }
-            const ctrl = new AbortController()
-            const timer = setTimeout(() => ctrl.abort(), 25000)
-            const upstream = await fetch(`${base}/audio/speech`, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({
-                model: openaiModel,
-                voice,
-                input: text,
-                response_format: 'mp3',
-              }),
-              signal: ctrl.signal,
-            })
-            clearTimeout(timer)
-            if (!upstream.ok) {
-              const errText = await upstream.text().catch(() => '')
-              sendJson(res, upstream.status, {
-                ok: false,
-                error: `TTS 接口返回 HTTP ${upstream.status}: ${errText.slice(0, 200)}`,
-              })
-              return
-            }
-            const buf = Buffer.from(await upstream.arrayBuffer())
-            const tmp = `${cacheFile}.tmp`
-            fs.writeFileSync(tmp, buf)
-            fs.renameSync(tmp, cacheFile)
-            res.statusCode = 200
-            res.setHeader('Content-Type', 'audio/mpeg')
-            res.setHeader('X-TTS-Cache', 'MISS')
-            res.end(buf)
-            return
-          }
-
-          // Edge Neural TTS via local `edge-tts` CLI (with `uvx edge-tts` fallback)
-          const home = process.env.HOME || ''
-          const edgeCandidates = [
-            path.join(home, '.local/bin/edge-tts'),
-            '/opt/homebrew/bin/edge-tts',
-            '/usr/local/bin/edge-tts',
-          ]
-          const edgeBin = edgeCandidates.find((p) => fs.existsSync(p))
-          const extraPaths = [path.join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
-          const mergedPath = [...extraPaths, process.env.PATH || ''].join(':')
-
-          const tmpFile = `${cacheFile}.${Date.now()}.mp3`
-          const ttsArgs = ['--voice', voice, `--rate=${rate}`, '--text', text, '--write-media', tmpFile]
-          if (payload.proxy && String(payload.proxy).trim()) {
-            ttsArgs.push('--proxy', String(payload.proxy).trim())
-          }
-
-          const cmdBin = edgeBin || 'uvx'
-          const cmdArgs = edgeBin ? ttsArgs : ['edge-tts', ...ttsArgs]
-
-          await new Promise<void>((resolve, reject) => {
-            const child = spawn(cmdBin, cmdArgs, {
-              cwd: process.cwd(),
-              env: { ...process.env, PATH: mergedPath },
-            })
-            let errOut = ''
-            const timer = setTimeout(() => {
-              child.kill('SIGKILL')
-              reject(new Error('edge-tts 合成超时'))
-            }, 20000)
-            child.stderr.on('data', (d) => {
-              errOut += d.toString()
-            })
-            child.on('error', (err) => {
-              clearTimeout(timer)
-              reject(err)
-            })
-            child.on('close', (code) => {
-              clearTimeout(timer)
-              if (code === 0 && fs.existsSync(tmpFile) && fs.statSync(tmpFile).size > 256) {
-                resolve()
-              } else {
-                reject(new Error(errOut.slice(-260) || `edge-tts exit ${code}`))
+          let pending = inFlightTts.get(hash)
+          if (!pending) {
+            pending = (async () => {
+              if (engine === 'openai-compat') {
+                const base = normalizeBaseUrl(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1')
+                const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+                if (payload.openaiApiKey) {
+                  headers.Authorization = `Bearer ${payload.openaiApiKey.trim()}`
+                }
+                const ctrl = new AbortController()
+                const timer = setTimeout(() => ctrl.abort(), 25000)
+                try {
+                  const upstream = await fetch(`${base}/audio/speech`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({
+                      model: openaiModel,
+                      voice,
+                      input: text,
+                      response_format: 'mp3',
+                    }),
+                    signal: ctrl.signal,
+                  })
+                  if (!upstream.ok) {
+                    const errText = await upstream.text().catch(() => '')
+                    throw new HttpError(
+                      upstream.status,
+                      `TTS 接口返回 HTTP ${upstream.status}: ${errText.slice(0, 200)}`
+                    )
+                  }
+                  const buf = Buffer.from(await upstream.arrayBuffer())
+                  const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`
+                  try {
+                    fs.writeFileSync(tmp, buf)
+                    fs.renameSync(tmp, cacheFile)
+                  } finally {
+                    if (fs.existsSync(tmp)) {
+                      try {
+                        fs.unlinkSync(tmp)
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }
+                  return buf
+                } finally {
+                  clearTimeout(timer)
+                }
               }
-            })
-          })
 
-          fs.renameSync(tmpFile, cacheFile)
-          const mp3 = fs.readFileSync(cacheFile)
+              // Edge Neural TTS with guaranteed tmp cleanup in finally
+              const edgeBin = resolveBinary('edge-tts')
+              const uvxBin = resolveBinary('uvx')
+              if (!edgeBin && !uvxBin) {
+                throw new HttpError(503, '未找到 edge-tts 或 uvx，请安装 edge-tts 或切换为浏览器内置语音')
+              }
+
+              const tmpFile = `${cacheFile}.${process.pid}.${Date.now()}.mp3`
+              const ttsArgs = [
+                '--voice',
+                voice,
+                `--rate=${rate}`,
+                '--text',
+                text,
+                '--write-media',
+                tmpFile,
+              ]
+              if (payload.proxy && String(payload.proxy).trim()) {
+                ttsArgs.push('--proxy', String(payload.proxy).trim())
+              }
+
+              try {
+                const sub = await runSubprocess({
+                  bin: edgeBin || uvxBin!,
+                  args: edgeBin ? ttsArgs : ['edge-tts', ...ttsArgs],
+                  cwd: process.cwd(),
+                  timeoutMs: 25000,
+                })
+                if (sub.timedOut) {
+                  throw new HttpError(504, 'edge-tts 合成超时')
+                }
+                if (sub.code !== 0 || !fs.existsSync(tmpFile) || fs.statSync(tmpFile).size <= 256) {
+                  throw new HttpError(502, sub.stderr.slice(-260) || `edge-tts exit ${sub.code}`)
+                }
+                fs.renameSync(tmpFile, cacheFile)
+                return fs.readFileSync(cacheFile)
+              } finally {
+                if (fs.existsSync(tmpFile)) {
+                  try {
+                    fs.unlinkSync(tmpFile)
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            })()
+
+            inFlightTts.set(hash, pending)
+            pending.finally(() => {
+              if (inFlightTts.get(hash) === pending) inFlightTts.delete(hash)
+            })
+          }
+
+          const mp3 = await pending
           res.statusCode = 200
           res.setHeader('Content-Type', 'audio/mpeg')
           res.setHeader('X-TTS-Cache', 'MISS')
           res.end(mp3)
         } catch (e) {
+          const status = e instanceof HttpError ? e.status : 502
           const msg = e instanceof Error ? e.message : String(e)
-          sendJson(res, 502, { ok: false, error: `神经语音合成失败：${msg}` })
+          sendJson(res, status, { ok: false, error: `神经语音合成失败：${msg}` })
         }
       })
 
@@ -765,5 +981,8 @@ function localApiPlugin(): Plugin {
 }
 
 export default defineConfig({
+  server: {
+    host: '127.0.0.1',
+  },
   plugins: [react(), localApiPlugin()],
 })

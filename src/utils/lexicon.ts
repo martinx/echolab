@@ -2,6 +2,7 @@ import coreIdiomsPack from '../../lexicon/packs/core-idioms.json'
 import corePhrasalPack from '../../lexicon/packs/core-phrasal-verbs.json'
 import techEngPack from '../../lexicon/packs/tech-engineering.json'
 import type { AiDiscoveredExpression, ExpressionCategory } from '../types'
+import { validateLexiconCandidate } from './lexiconValidator'
 
 export interface LexiconEntry {
   term: string
@@ -52,16 +53,6 @@ const PACKS: RawPackJson[] = [
   coreIdiomsPack as RawPackJson,
   techEngPack as RawPackJson,
 ]
-
-const STOPWORDS = new Set([
-  'the', 'a', 'an', 'and', 'or', 'but', 'if', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
-  'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this',
-  'that', 'these', 'those', 'i', 'you', 'he', 'she', 'we', 'they', 'me', 'him', 'her', 'us',
-  'them', 'my', 'your', 'his', 'our', 'their', 'so', 'just', 'like', 'very', 'really',
-  'actually', 'basically', 'well', 'yeah', 'yes', 'no', 'not', 'then', 'than', 'more', 'some',
-  'any', 'all', 'one', 'two', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would',
-  'can', 'could', 'should', 'there', 'here', 'when', 'where', 'what', 'which', 'who', 'how',
-])
 
 function normalizeCategory(raw: string): ExpressionCategory {
   const s = (raw || '').toLowerCase()
@@ -126,42 +117,7 @@ export function validateCandidateExpression(
   candidate: Pick<AiDiscoveredExpression, 'term' | 'zh'>,
   sourceText?: string
 ): { valid: boolean; reason?: string; normalizedTerm?: string } {
-  const cleaned = (candidate.term || '')
-    .trim()
-    .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
-    .replace(/\s+/g, ' ')
-
-  if (cleaned.length < 3 || cleaned.length > 42) {
-    return { valid: false, reason: 'length_out_of_range' }
-  }
-  if (!/[a-zA-Z]{2,}/.test(cleaned)) {
-    return { valid: false, reason: 'non_alphabetic' }
-  }
-
-  const words = cleaned.toLowerCase().split(/\s+/)
-  if (words.length > 5) {
-    return { valid: false, reason: 'too_many_words' }
-  }
-  if (words.every((w) => STOPWORDS.has(w))) {
-    return { valid: false, reason: 'stopwords_only' }
-  }
-  if (words.length === 1 && cleaned.length < 4) {
-    return { valid: false, reason: 'single_word_too_short' }
-  }
-  if (!(candidate.zh || '').trim()) {
-    return { valid: false, reason: 'missing_meaning' }
-  }
-
-  // Anti-hallucination check: must actually appear in the source slice transcript
-  if (sourceText && sourceText.trim()) {
-    const escaped = cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const rx = new RegExp(`\\b${escaped}\\b`, 'i')
-    if (!rx.test(sourceText)) {
-      return { valid: false, reason: 'not_found_in_source_text' }
-    }
-  }
-
-  return { valid: true, normalizedTerm: cleaned }
+  return validateLexiconCandidate(candidate, sourceText)
 }
 
 export async function fetchLexiconStatus(): Promise<LexiconStatusPayload> {

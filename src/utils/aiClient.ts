@@ -7,9 +7,38 @@ import type {
   ExpressionCategory,
 } from '../types'
 
-const AI_TERM_CACHE_KEY = 'echolab_ai_term_cache_v1'
-const AI_SLICE_CACHE_KEY = 'echolab_ai_slice_cache_v1'
-const AI_SENTENCE_CACHE_KEY = 'echolab_ai_sentence_cache_v1'
+const AI_TERM_CACHE_KEY = 'echolab_ai_term_cache_v2'
+const AI_SLICE_CACHE_KEY = 'echolab_ai_slice_cache_v2'
+const AI_SENTENCE_CACHE_KEY = 'echolab_ai_sentence_cache_v2'
+const AI_CACHE_SCHEMA_VERSION = 'v2'
+const AI_PROMPT_VERSION = 'p2'
+
+export interface AiCacheContext {
+  aiProvider?: string
+  aiBaseUrl?: string
+  aiModel?: string
+  aiLanguageMode?: 'bilingual' | 'english'
+}
+
+/** Fast deterministic FNV-1a 32-bit hex hash for content-sensitive cache isolation (P1-06). */
+export function hashTextContent(text: string): string {
+  const normalized = (text || '').replace(/\s+/g, ' ').trim().toLowerCase()
+  let h = 0x811c9dc5
+  for (let i = 0; i < normalized.length; i++) {
+    h ^= normalized.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+function normalizeProviderIdentity(baseUrl?: string, provider?: string): string {
+  const safe = (baseUrl || 'http://127.0.0.1:11434/v1')
+    .trim()
+    .replace(/:\/\/[^/@]+@/, '://')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+  return `${provider || 'ollama'}@${hashTextContent(safe)}`
+}
 
 export interface AiModelInfo {
   id: string
@@ -86,19 +115,27 @@ export function makeTermCacheKey(
   videoId: string,
   segId: string,
   term: string,
-  langMode: 'bilingual' | 'english' = 'bilingual'
+  ctx?: AiCacheContext | ('bilingual' | 'english'),
+  sourceSentence = ''
 ): string {
-  return `${videoId}::${segId || 'global'}::${langMode}::${term.trim().toLowerCase()}`
+  const resolved: AiCacheContext =
+    typeof ctx === 'string' ? { aiLanguageMode: ctx } : ctx || {}
+  const langMode = resolved.aiLanguageMode || 'bilingual'
+  const prov = normalizeProviderIdentity(resolved.aiBaseUrl, resolved.aiProvider)
+  const model = (resolved.aiModel || 'default').trim().toLowerCase()
+  const contentHash = sourceSentence ? hashTextContent(sourceSentence) : 'any'
+  return `${AI_CACHE_SCHEMA_VERSION}::${AI_PROMPT_VERSION}::${prov}::${model}::${langMode}::${videoId}::${segId || 'global'}::${contentHash}::${term.trim().toLowerCase()}`
 }
 
 export function getCachedTermAnalysis(
   videoId: string,
   segId: string,
   term: string,
-  langMode: 'bilingual' | 'english' = 'bilingual'
+  ctx?: AiCacheContext | ('bilingual' | 'english'),
+  sourceSentence = ''
 ): AiTermAnalysis | null {
   const map = loadJsonMap<AiTermAnalysis>(AI_TERM_CACHE_KEY)
-  return map[makeTermCacheKey(videoId, segId, term, langMode)] ?? null
+  return map[makeTermCacheKey(videoId, segId, term, ctx, sourceSentence)] ?? null
 }
 
 export function saveCachedTermAnalysis(
@@ -106,48 +143,82 @@ export function saveCachedTermAnalysis(
   segId: string,
   term: string,
   analysis: AiTermAnalysis,
-  langMode: 'bilingual' | 'english' = 'bilingual'
+  ctx?: AiCacheContext | ('bilingual' | 'english'),
+  sourceSentence = ''
 ): void {
   const map = loadJsonMap<AiTermAnalysis>(AI_TERM_CACHE_KEY)
-  map[makeTermCacheKey(videoId, segId, term, langMode)] = analysis
+  map[makeTermCacheKey(videoId, segId, term, ctx, sourceSentence)] = analysis
   saveJsonMap(AI_TERM_CACHE_KEY, map)
+}
+
+export function makeSliceIdiomsCacheKey(
+  videoId: string,
+  sliceId: string,
+  ctx?: AiCacheContext,
+  sliceText = ''
+): string {
+  const prov = normalizeProviderIdentity(ctx?.aiBaseUrl, ctx?.aiProvider)
+  const model = (ctx?.aiModel || 'default').trim().toLowerCase()
+  const contentHash = sliceText ? hashTextContent(sliceText) : 'any'
+  return `${AI_CACHE_SCHEMA_VERSION}::${AI_PROMPT_VERSION}::${prov}::${model}::${videoId}::${sliceId}::${contentHash}`
 }
 
 export function getCachedSliceIdioms(
   videoId: string,
-  sliceId: string
+  sliceId: string,
+  ctx?: AiCacheContext,
+  sliceText = ''
 ): AiDiscoveredExpression[] | null {
   const map = loadJsonMap<AiDiscoveredExpression[]>(AI_SLICE_CACHE_KEY)
-  return map[`${videoId}::${sliceId}`] ?? null
+  return map[makeSliceIdiomsCacheKey(videoId, sliceId, ctx, sliceText)] ?? null
 }
 
 export function saveCachedSliceIdioms(
   videoId: string,
   sliceId: string,
-  items: AiDiscoveredExpression[]
+  items: AiDiscoveredExpression[],
+  ctx?: AiCacheContext,
+  sliceText = ''
 ): void {
   const map = loadJsonMap<AiDiscoveredExpression[]>(AI_SLICE_CACHE_KEY)
-  map[`${videoId}::${sliceId}`] = items
+  map[makeSliceIdiomsCacheKey(videoId, sliceId, ctx, sliceText)] = items
   saveJsonMap(AI_SLICE_CACHE_KEY, map, 120)
+}
+
+export function makeSentenceCacheKey(
+  videoId: string,
+  segId: string,
+  ctx?: AiCacheContext | ('bilingual' | 'english'),
+  sentenceText = ''
+): string {
+  const resolved: AiCacheContext =
+    typeof ctx === 'string' ? { aiLanguageMode: ctx } : ctx || {}
+  const langMode = resolved.aiLanguageMode || 'bilingual'
+  const prov = normalizeProviderIdentity(resolved.aiBaseUrl, resolved.aiProvider)
+  const model = (resolved.aiModel || 'default').trim().toLowerCase()
+  const contentHash = sentenceText ? hashTextContent(sentenceText) : 'any'
+  return `${AI_CACHE_SCHEMA_VERSION}::${AI_PROMPT_VERSION}::${prov}::${model}::${langMode}::${videoId}::${segId}::${contentHash}`
 }
 
 export function getCachedSentenceAnalysis(
   videoId: string,
   segId: string,
-  langMode: 'bilingual' | 'english' = 'bilingual'
+  ctx?: AiCacheContext | ('bilingual' | 'english'),
+  sentenceText = ''
 ): AiSentenceAnalysis | null {
   const map = loadJsonMap<AiSentenceAnalysis>(AI_SENTENCE_CACHE_KEY)
-  return map[`${videoId}::${segId}::${langMode}`] ?? null
+  return map[makeSentenceCacheKey(videoId, segId, ctx, sentenceText)] ?? null
 }
 
 export function saveCachedSentenceAnalysis(
   videoId: string,
   segId: string,
   analysis: AiSentenceAnalysis,
-  langMode: 'bilingual' | 'english' = 'bilingual'
+  ctx?: AiCacheContext | ('bilingual' | 'english'),
+  sentenceText = ''
 ): void {
   const map = loadJsonMap<AiSentenceAnalysis>(AI_SENTENCE_CACHE_KEY)
-  map[`${videoId}::${segId}::${langMode}`] = analysis
+  map[makeSentenceCacheKey(videoId, segId, ctx, sentenceText)] = analysis
   saveJsonMap(AI_SENTENCE_CACHE_KEY, map, 160)
 }
 
@@ -177,12 +248,14 @@ export async function fetchAvailableAiModels(params: {
 async function callLocalAiChat(
   settings: AppSettings,
   messages: Array<{ role: 'system' | 'user'; content: string }>,
-  opts: { temperature?: number; jsonMode?: boolean } = {}
+  opts: { temperature?: number; jsonMode?: boolean; signal?: AbortSignal } = {}
 ): Promise<{ content: string; model: string }> {
   const res = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: opts.signal,
     body: JSON.stringify({
+      provider: settings.aiProvider,
       baseUrl: settings.aiBaseUrl,
       apiKey: settings.aiApiKey,
       model: settings.aiModel,
@@ -218,6 +291,7 @@ export async function analyzeTermWithAi(params: {
   term: string
   sentence: string
   surroundingContext?: string
+  signal?: AbortSignal
 }): Promise<AiTermAnalysis> {
   const englishOnly = params.settings.aiLanguageMode === 'english'
 
@@ -291,7 +365,7 @@ Provide 2 items in nativeAlternatives and 1-3 items in sentenceIdioms.`
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.25, jsonMode: true }
+    { temperature: 0.25, jsonMode: true, signal: params.signal }
   )
 
   const parsed = extractJsonObject<Partial<AiTermAnalysis>>(content)
@@ -412,6 +486,7 @@ export async function mineSliceIdiomsWithAi(params: {
   settings: AppSettings
   sliceText: string
   existingTerms: string[]
+  signal?: AbortSignal
 }): Promise<AiDiscoveredExpression[]> {
   const systemPrompt = [
     'You are an expert in idiomatic English and Silicon Valley software engineering speech.',
@@ -480,6 +555,7 @@ export async function analyzeSentenceWithAi(params: {
   segId: string
   sentence: string
   surroundingContext?: string
+  signal?: AbortSignal
 }): Promise<AiSentenceAnalysis> {
   const englishOnly = params.settings.aiLanguageMode === 'english'
 
@@ -523,7 +599,7 @@ Provide 2-3 items in keyChunks.`
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.25, jsonMode: true }
+    { temperature: 0.25, jsonMode: true, signal: params.signal }
   )
 
   const parsed = extractJsonObject<Partial<AiSentenceAnalysis>>(content)

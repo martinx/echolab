@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   BookMarked,
   BookOpen,
   Bot,
@@ -16,6 +17,7 @@ import {
   Layers,
   Loader2,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCcw,
   Search,
@@ -24,6 +26,7 @@ import {
   SkipForward,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react'
 import { FlashcardReviewModal } from './components/FlashcardReviewModal'
 import { InspectorPanel, type InspectedTerm } from './components/InspectorPanel'
@@ -49,10 +52,16 @@ import {
   mineSliceIdiomsWithAi,
   saveCachedSliceIdioms,
 } from './utils/aiClient'
+import {
+  createLatestRequestGuard,
+  shouldAutoFollowSentence,
+  type InspectorMode,
+} from './utils/asyncGuard'
 import { lookupEnglishWord } from './utils/dictionary'
 import { upsertDiscoveredExpressions } from './utils/lexicon'
 import { findSegmentAtTime, shouldSyncSubtitleAtTime } from './utils/syncTime'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
+import { playNaturalSpeech } from './utils/ttsPlayer'
 import {
   applySrsRating,
   deleteCustomVideo,
@@ -153,6 +162,9 @@ export function App() {
   const [reloadNonce, setReloadNonce] = useState<number>(0)
   const [dataset, setDataset] = useState<VideoDataset | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [storageError, setStorageError] = useState<string | null>(null)
+  const [demoPlaying, setDemoPlaying] = useState(false)
 
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -170,7 +182,7 @@ export function App() {
   const [currentTime, setCurrentTime] = useState<number>(0)
 
   const [inspected, setInspected] = useState<InspectedTerm | null>(null)
-  const [followInspector, setFollowInspector] = useState<boolean>(true)
+  const [inspectorMode, setInspectorMode] = useState<InspectorMode>({ kind: 'following' })
   const [noteInput, setNoteInput] = useState('')
   const [savedToast, setSavedToast] = useState<string | null>(null)
 
@@ -196,6 +208,9 @@ export function App() {
   const lastPlayerTimeRef = useRef<number>(-1)
   const seekGuardUntilRef = useRef<number>(0)
   const segRowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
+  const videoLoadGuardRef = useRef(createLatestRequestGuard())
+  const sliceMineGuardRef = useRef(createLatestRequestGuard())
+  const sliceMineAbortRef = useRef<AbortController | null>(null)
 
   const allVideos = useMemo(() => {
     const map = new Map<string, VideoMeta>()
@@ -220,10 +235,10 @@ export function App() {
     return s
   }, [wordbook])
 
-  // Load built-in video catalog
+  // Load built-in video catalog (falls back cleanly to MIT built-in demo if empty)
   useEffect(() => {
     fetch('/data/videos.json')
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : { videos: [] }))
       .then((data: { videos?: VideoMeta[] }) => {
         const list = Array.isArray(data.videos) ? data.videos : []
         setBuiltinVideos(list)
@@ -234,25 +249,43 @@ export function App() {
           if (customs.length > 0) {
             setActiveVideoId((prev) => prev || customs[0].id)
           } else {
-            setLoading(false)
+            // Try loading built-in MIT zero-dependency demo course as first-launch fallback
+            setActiveVideoId((prev) => prev || 'demo-welcome')
           }
         }
       })
-      .catch(() => setLoading(false))
+      .catch(() => {
+        const customs = loadCustomVideosMeta()
+        if (customs.length > 0) {
+          setActiveVideoId((prev) => prev || customs[0].id)
+        } else {
+          setActiveVideoId((prev) => prev || 'demo-welcome')
+        }
+      })
   }, [])
 
-  // Load active video dataset
+  // Load active video dataset with AbortController + generation guard (P1-03)
   useEffect(() => {
     if (!activeVideoId) return
+    const token = videoLoadGuardRef.current.next()
+    const controller = new AbortController()
     lastPlayerTimeRef.current = -1
     setLoading(true)
+    setLoadError(null)
+
     const customDs = loadCustomVideoDataset(activeVideoId)
-    const loader = customDs
+    const loader: Promise<VideoDataset> = customDs
       ? Promise.resolve(customDs)
-      : fetch(`/data/${activeVideoId}.json`).then((r) => r.json() as Promise<VideoDataset>)
+      : fetch(`/data/${encodeURIComponent(activeVideoId)}.json`, { signal: controller.signal }).then(
+          async (r) => {
+            if (!r.ok) throw new Error(`无法加载视频数据 (${activeVideoId}, HTTP ${r.status})`)
+            return (await r.json()) as VideoDataset
+          }
+        )
 
     loader
       .then((ds) => {
+        if (controller.signal.aborted || !videoLoadGuardRef.current.isCurrent(token)) return
         setDataset(ds)
         const meta = allVideos.find((v) => v.id === activeVideoId)
         const defaultIdx = meta?.recommendedStartSlice ?? 0
@@ -261,28 +294,51 @@ export function App() {
           setActiveSliceId(sl.id)
           setActiveSegId(sl.segmentIds[0] ?? '')
         }
-        setFollowInspector(true)
+        setInspectorMode({ kind: 'following' })
         setInspected(null)
         setLoading(false)
       })
-      .catch(() => setLoading(false))
+      .catch((err) => {
+        if (controller.signal.aborted || !videoLoadGuardRef.current.isCurrent(token)) return
+        if (activeVideoId === 'demo-welcome') {
+          setDataset(null)
+          setLoadError(null)
+        } else {
+          setLoadError(err instanceof Error ? err.message : '加载视频字幕数据失败')
+        }
+        setLoading(false)
+      })
+
+    return () => {
+      controller.abort()
+    }
   }, [activeVideoId, reloadNonce])
 
+  // P0-03: Surface storage write failures (e.g., QuotaExceededError) loudly instead of swallowing
   useEffect(() => {
-    saveWordbook(wordbook)
+    const res = saveWordbook(wordbook)
+    if (!res.ok && res.error) setStorageError(res.error)
   }, [wordbook])
 
   useEffect(() => {
-    saveWordGroups(wordGroups)
+    const res = saveWordGroups(wordGroups)
+    if (!res.ok && res.error) setStorageError(res.error)
   }, [wordGroups])
 
   useEffect(() => {
-    saveSettings(settings)
+    const res = saveSettings(settings)
+    if (!res.ok && res.error) setStorageError(res.error)
   }, [settings])
 
   useEffect(() => {
-    saveCompletedSlices(completedSlices)
+    const res = saveCompletedSlices(completedSlices)
+    if (!res.ok && res.error) setStorageError(res.error)
   }, [completedSlices])
+
+  // P1-02: Toggling L updates the active sentence loop immediately mid-playback
+  useEffect(() => {
+    playerRef.current?.setLoop(loopSentence)
+  }, [loopSentence])
 
   const segMap = useMemo(() => {
     const m = new Map<string, Segment>()
@@ -401,15 +457,19 @@ export function App() {
       .join(' ')
   }, [activeSegment, sliceSegments])
 
-  // Load cached AI-mined expressions whenever active slice changes;
-  // if slice has sparse static idioms (< 2) and auto-mine is on, silently mine & cache!
+  // Load cached AI-mined expressions whenever active slice or AI model changes (P1-06, P1-07)
   useEffect(() => {
+    sliceMineGuardRef.current.invalidate()
+    sliceMineAbortRef.current?.abort()
+    setMiningSliceIdioms(false)
     setMiningSliceErr(null)
+
     if (!dataset || !activeSlice) {
       setAiSliceIdioms([])
       return
     }
-    const cached = getCachedSliceIdioms(dataset.id, activeSlice.id)
+    const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
+    const cached = getCachedSliceIdioms(dataset.id, activeSlice.id, settings, slicePlainText)
     if (cached) {
       setAiSliceIdioms(cached)
       return
@@ -425,25 +485,31 @@ export function App() {
       return
     }
 
-    let cancelled = false
+    const token = sliceMineGuardRef.current.next()
+    const controller = new AbortController()
+    sliceMineAbortRef.current = controller
+    const targetVideoId = dataset.id
+    const targetSliceId = activeSlice.id
+    const targetSettings = settings
+
     setMiningSliceIdioms(true)
-    const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
     mineSliceIdiomsWithAi({
-      settings,
+      settings: targetSettings,
       sliceText: slicePlainText,
       existingTerms: sliceExpressions.map((e) => e.term),
+      signal: controller.signal,
     })
       .then((items) => {
-        if (cancelled) return
-        saveCachedSliceIdioms(dataset.id, activeSlice.id, items)
-        setAiSliceIdioms(items)
-        // Silently promote validated expressions into gitignored local user-discovered.json
+        saveCachedSliceIdioms(targetVideoId, targetSliceId, items, targetSettings, slicePlainText)
+        if (!controller.signal.aborted && sliceMineGuardRef.current.isCurrent(token)) {
+          setAiSliceIdioms(items)
+        }
         if (items.length > 0) {
           void upsertDiscoveredExpressions({
             entries: items,
             sourceText: slicePlainText,
-            videoId: dataset.id,
-            model: settings.aiModel,
+            videoId: targetVideoId,
+            model: targetSettings.aiModel,
           })
         }
       })
@@ -451,17 +517,20 @@ export function App() {
         // Silent fallback on auto-mine; user can still click manual button to see error details
       })
       .finally(() => {
-        if (!cancelled) setMiningSliceIdioms(false)
+        if (sliceMineGuardRef.current.isCurrent(token)) {
+          setMiningSliceIdioms(false)
+        }
       })
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
   }, [
     dataset?.id,
     activeSlice?.id,
     settings.aiEnabled,
     settings.aiAutoMineSlice,
+    settings.aiProvider,
     settings.aiBaseUrl,
     settings.aiModel,
     sliceExpressions.length,
@@ -474,32 +543,46 @@ export function App() {
       setSettingsOpen(true)
       return
     }
+    sliceMineAbortRef.current?.abort()
+    const controller = new AbortController()
+    sliceMineAbortRef.current = controller
+    const token = sliceMineGuardRef.current.next()
+    const targetVideoId = dataset.id
+    const targetSliceId = activeSlice.id
+    const targetSettings = settings
+    const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
+
     setMiningSliceIdioms(true)
     setMiningSliceErr(null)
     try {
-      const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
       const items = await mineSliceIdiomsWithAi({
-        settings,
+        settings: targetSettings,
         sliceText: slicePlainText,
         existingTerms: sliceExpressions.map((e) => e.term),
+        signal: controller.signal,
       })
-      saveCachedSliceIdioms(dataset.id, activeSlice.id, items)
-      setAiSliceIdioms(items)
+      saveCachedSliceIdioms(targetVideoId, targetSliceId, items, targetSettings, slicePlainText)
+      if (!controller.signal.aborted && sliceMineGuardRef.current.isCurrent(token)) {
+        setAiSliceIdioms(items)
+      }
       if (items.length > 0) {
         const prom = await upsertDiscoveredExpressions({
           entries: items,
           sourceText: slicePlainText,
-          videoId: dataset.id,
-          model: settings.aiModel,
+          videoId: targetVideoId,
+          model: targetSettings.aiModel,
         })
-        if (prom.added > 0) {
+        if (prom.added > 0 && sliceMineGuardRef.current.isCurrent(token)) {
           showToast(`本机词库已自动沉淀 ${prom.added} 条新习语（共 ${prom.userCount} 条）`)
         }
       }
     } catch (e) {
+      if (controller.signal.aborted || !sliceMineGuardRef.current.isCurrent(token)) return
       setMiningSliceErr(e instanceof Error ? e.message : String(e))
     } finally {
-      setMiningSliceIdioms(false)
+      if (sliceMineGuardRef.current.isCurrent(token)) {
+        setMiningSliceIdioms(false)
+      }
     }
   }
 
@@ -573,35 +656,47 @@ export function App() {
     [dataset]
   )
 
-  const triggerDictionaryLookup = useCallback((term: string) => {
-    setInspected((prev) =>
-      prev && prev.term.toLowerCase() === term.toLowerCase()
-        ? { ...prev, lookupLoading: true }
-        : prev
-    )
-    lookupEnglishWord(term).then((res: DictionaryLookupResult | null) => {
-      setInspected((prev) => {
-        if (!prev || prev.term.toLowerCase() !== term.toLowerCase()) return prev
-        const enDef =
-          !prev.en && res
-            ? `${res.partOfSpeech ? `(${res.partOfSpeech}) ` : ''}${res.definition}`
-            : prev.en
-        return {
-          ...prev,
-          phonetic: res?.phonetic || prev.phonetic,
-          audioUrl: res?.audioUrl || prev.audioUrl,
-          en: enDef,
-          dictionary: res,
-          lookupLoading: false,
-        }
+  const triggerDictionaryLookup = useCallback(
+    (term: string) => {
+      if (settings.strictLocalMode) {
+        setInspected((prev) =>
+          prev && prev.term.toLowerCase() === term.toLowerCase()
+            ? { ...prev, lookupLoading: false }
+            : prev
+        )
+        return
+      }
+      setInspected((prev) =>
+        prev && prev.term.toLowerCase() === term.toLowerCase()
+          ? { ...prev, lookupLoading: true }
+          : prev
+      )
+      lookupEnglishWord(term).then((res: DictionaryLookupResult | null) => {
+        setInspected((prev) => {
+          if (!prev || prev.term.toLowerCase() !== term.toLowerCase()) return prev
+          const enDef =
+            !prev.en && res
+              ? `${res.partOfSpeech ? `(${res.partOfSpeech}) ` : ''}${res.definition}`
+              : prev.en
+          return {
+            ...prev,
+            phonetic: res?.phonetic || prev.phonetic,
+            audioUrl: res?.audioUrl || prev.audioUrl,
+            en: enDef,
+            dictionary: res,
+            lookupLoading: false,
+          }
+        })
       })
-    })
-  }, [])
+    },
+    [settings.strictLocalMode]
+  )
 
   const inspectExpression = useCallback(
     (expr: ExpressionItem, opts: { pin?: boolean } = { pin: true }) => {
-      if (opts.pin !== false) setFollowInspector(false)
+      if (opts.pin !== false) setInspectorMode({ kind: 'pinned' })
       const existing = wordbook.find((w) => w.term.toLowerCase() === expr.term.toLowerCase())
+      const shouldLookup = settings.autoDictionaryLookup && !settings.strictLocalMode
       setInspected({
         term: expr.term,
         category: expr.category,
@@ -610,33 +705,32 @@ export function App() {
         phonetic: existing?.phonetic || '',
         audioUrl: existing?.audioUrl || '',
         occurrences: expr.occurrences,
-        lookupLoading: settings.autoDictionaryLookup,
+        lookupLoading: shouldLookup,
         dictionary: null,
       })
       setNoteInput(existing?.zh || expr.zh)
       if (existing) setSaveGroup(existing.group)
 
-      if (settings.autoDictionaryLookup) {
+      if (shouldLookup) {
         triggerDictionaryLookup(expr.term)
       }
     },
-    [settings.autoDictionaryLookup, wordbook, triggerDictionaryLookup]
+    [settings.autoDictionaryLookup, settings.strictLocalMode, wordbook, triggerDictionaryLookup]
   )
 
-  // Mode 1: When Follow Mode is active, sync right inspector automatically with the current sentence!
+  // Mode 1: When Follow Mode is active (and NOT editing wordbook notes — P1-04),
+  // sync right inspector automatically with the current sentence!
   useEffect(() => {
-    if (!followInspector || !activeSegment) return
+    if (!shouldAutoFollowSentence(inspectorMode) || !activeSegment) return
     if (activeSegmentExpressions.length > 0) {
       const target = activeSegmentExpressions[0]
-      // Avoid redundant re-lookup if already inspecting the exact same term
       if (inspected?.term.toLowerCase() !== target.term.toLowerCase()) {
         inspectExpression(target, { pin: false })
       }
     } else {
-      // No idiom hit in this sentence -> switch cleanly to Mode 1 Sentence Spotlight!
       setInspected(null)
     }
-  }, [followInspector, activeSegment?.id, activeSegmentExpressions])
+  }, [inspectorMode, activeSegment?.id, activeSegmentExpressions])
 
   /**
    * Inspect ANY word/phrase (from word chips, double-click, or drag-selection).
@@ -646,7 +740,7 @@ export function App() {
     (rawTerm: string, fallbackSeg: Segment | null, autoAdd = false) => {
       const cleaned = rawTerm.trim().replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
       if (!cleaned || cleaned.length < 2 || cleaned.length > 48 || !dataset) return
-      setFollowInspector(false)
+      setInspectorMode({ kind: 'pinned' })
 
       const curated = exprMap.get(cleaned.toLowerCase())
       const rx = new RegExp(`\\b${cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
@@ -667,6 +761,7 @@ export function App() {
       const initZh = curated?.zh || existing?.zh || ''
       const initEn = curated?.en || existing?.en || ''
       const targetGroup = existing?.group || saveGroup || firstActiveGroupId
+      const shouldLookup = settings.autoDictionaryLookup && !settings.strictLocalMode
 
       setInspected({
         term: curated?.term || cleaned,
@@ -676,7 +771,7 @@ export function App() {
         phonetic: existing?.phonetic || '',
         audioUrl: existing?.audioUrl || '',
         occurrences: occs,
-        lookupLoading: settings.autoDictionaryLookup,
+        lookupLoading: shouldLookup,
         dictionary: null,
       })
       setNoteInput(initZh)
@@ -694,7 +789,7 @@ export function App() {
         showToast(`已自动添加「${curated?.term || cleaned}」到 ${grpLabel}`)
       }
 
-      if (settings.autoDictionaryLookup) {
+      if (shouldLookup) {
         lookupEnglishWord(cleaned).then((res) => {
           const enDef = res
             ? `${res.partOfSpeech ? `(${res.partOfSpeech}) ` : ''}${res.definition}`
@@ -734,10 +829,27 @@ export function App() {
       saveGroup,
       firstActiveGroupId,
       settings.autoDictionaryLookup,
+      settings.strictLocalMode,
       upsertWordbookItem,
       wordGroups,
       showToast,
     ]
+  )
+
+  const handleDemoSpeakSegment = useCallback(
+    async (seg: Segment | null, onEnded?: () => void) => {
+      if (!seg) return
+      setDemoPlaying(true)
+      setIsPlaying(true)
+      try {
+        await playNaturalSpeech({ text: seg.text, settings })
+        onEnded?.()
+      } finally {
+        setDemoPlaying(false)
+        setIsPlaying(false)
+      }
+    },
+    [settings]
   )
 
   const playSegment = useCallback(
@@ -745,11 +857,16 @@ export function App() {
       setActiveSegId(seg.id)
       lastPlayerTimeRef.current = seg.start
       seekGuardUntilRef.current = Date.now() + 750
+      if (dataset?.id === 'demo-welcome') {
+        void handleDemoSpeakSegment(seg, onEnded)
+        return
+      }
       rangeEndCallbackRef.current = onEnded ?? null
+      const mode = onEnded ? 'ab' : 'sentence'
       const shouldLoop = onEnded ? false : loopSentence
-      playerRef.current?.playRange(seg.start, seg.end, shouldLoop, playbackRate)
+      playerRef.current?.playRange(seg.start, seg.end, shouldLoop, playbackRate, mode)
     },
-    [loopSentence, playbackRate]
+    [dataset?.id, handleDemoSpeakSegment, loopSentence, playbackRate]
   )
 
   const jumpToSegmentById = useCallback(
@@ -766,10 +883,14 @@ export function App() {
       setActiveSegId(segId)
       lastPlayerTimeRef.current = seg.start
       seekGuardUntilRef.current = Date.now() + 750
+      if (dataset.id === 'demo-welcome') {
+        void handleDemoSpeakSegment(seg)
+        return
+      }
       rangeEndCallbackRef.current = null
-      playerRef.current?.playRange(seg.start, seg.end, loopSentence, playbackRate)
+      playerRef.current?.playRange(seg.start, seg.end, loopSentence, playbackRate, 'sentence')
     },
-    [activeVideoId, dataset, segMap, effectiveSlices, loopSentence, playbackRate]
+    [activeVideoId, dataset, segMap, effectiveSlices, handleDemoSpeakSegment, loopSentence, playbackRate]
   )
 
   const playFullSlice = useCallback(() => {
@@ -777,9 +898,14 @@ export function App() {
     if (activeSlice.segmentIds[0]) setActiveSegId(activeSlice.segmentIds[0])
     lastPlayerTimeRef.current = activeSlice.start
     seekGuardUntilRef.current = Date.now() + 750
+    if (dataset?.id === 'demo-welcome') {
+      const firstSeg = activeSlice.segmentIds[0] ? segMap.get(activeSlice.segmentIds[0]) : null
+      void handleDemoSpeakSegment(firstSeg ?? activeSegment)
+      return
+    }
     rangeEndCallbackRef.current = null
-    playerRef.current?.playRange(activeSlice.start, activeSlice.end, false, playbackRate)
-  }, [activeSlice, playbackRate])
+    playerRef.current?.playRange(activeSlice.start, activeSlice.end, false, playbackRate, 'slice')
+  }, [activeSlice, dataset?.id, segMap, handleDemoSpeakSegment, activeSegment, playbackRate])
 
   // Follow YouTube playback time & manual scrubber drags across ALL speeds (0.5x–1.5x)
   const handlePlayerTimeUpdate = useCallback(
@@ -944,67 +1070,113 @@ export function App() {
     }
   }
 
-  function handleImportCustomVideo(meta: VideoMeta, ds: VideoDataset) {
-    const next = saveCustomVideo(meta, ds)
-    setCustomVideos(next)
+  function handleImportCustomVideo(
+    meta: VideoMeta,
+    ds: VideoDataset
+  ): { ok: boolean; error?: string } {
+    const res = saveCustomVideo(meta, ds)
+    setCustomVideos(res.videos)
+    if (!res.ok) {
+      if (res.error) setStorageError(res.error)
+      return { ok: false, error: res.error }
+    }
     setActiveVideoId(meta.id)
+    return { ok: true }
   }
 
   function handleDeleteCustomVideo(videoId: string) {
-    const next = deleteCustomVideo(videoId)
-    setCustomVideos(next)
+    const res = deleteCustomVideo(videoId)
+    setCustomVideos(res.videos)
+    if (!res.ok && res.error) setStorageError(res.error)
     if (activeVideoId === videoId && builtinVideos[0]) {
       setActiveVideoId(builtinVideos[0].id)
     }
   }
 
+  // P1-10: Fail-closed metadata update — check HTTP status and update UI only from server-confirmed metadata
   async function handleUpdateVideoMeta(
     videoId: string,
     patch: { title: string; speakers: string; accent: string; tags: string[] }
-  ) {
+  ): Promise<{ ok: boolean; error?: string }> {
     const isCustom = customVideos.some((v) => v.id === videoId)
     if (isCustom) {
       const ds = loadCustomVideoDataset(videoId)
       const meta = customVideos.find((v) => v.id === videoId)
-      if (meta && ds) {
-        const nextMeta = { ...meta, ...patch }
-        const nextDs = { ...ds, title: patch.title, speakers: patch.speakers, accent: patch.accent }
-        setCustomVideos(saveCustomVideo(nextMeta, nextDs))
-        if (activeVideoId === videoId) setDataset(nextDs)
+      if (!meta || !ds) {
+        return { ok: false, error: '未找到本地自定义视频数据。' }
       }
-      return
+      const nextMeta = { ...meta, ...patch }
+      const nextDs = { ...ds, title: patch.title, speakers: patch.speakers, accent: patch.accent }
+      const saved = saveCustomVideo(nextMeta, nextDs)
+      if (!saved.ok) {
+        if (saved.error) setStorageError(saved.error)
+        return { ok: false, error: saved.error || '浏览器存储写入失败' }
+      }
+      setCustomVideos(saved.videos)
+      if (activeVideoId === videoId) setDataset(nextDs)
+      return { ok: true }
     }
 
     try {
-      await fetch('/api/videos/update-meta', {
+      const res = await fetch('/api/videos/update-meta', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: videoId, ...patch }),
       })
-    } catch {
-      // ignore
-    }
-    setBuiltinVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, ...patch } : v)))
-    if (activeVideoId === videoId) {
-      setDataset((prev) =>
-        prev
-          ? { ...prev, title: patch.title, speakers: patch.speakers, accent: patch.accent }
-          : prev
-      )
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean
+        meta?: VideoMeta
+        error?: string
+      }
+      if (!res.ok || !data.ok || !data.meta) {
+        return {
+          ok: false,
+          error: data.error || `保存失败（HTTP ${res.status}），请确认通过 bun run dev 启动本地服务。`,
+        }
+      }
+      const confirmed = data.meta
+      setBuiltinVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, ...confirmed } : v)))
+      if (activeVideoId === videoId) {
+        setDataset((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: confirmed.title,
+                speakers: confirmed.speakers,
+                accent: confirmed.accent,
+              }
+            : prev
+        )
+      }
+      return { ok: true }
+    } catch (err) {
+      return {
+        ok: false,
+        error: `网络错误，未能保存视频信息：${err instanceof Error ? err.message : String(err)}`,
+      }
     }
   }
 
   function handleRestoreBackup(payload: {
-    settings?: AppSettings
+    settings?: Partial<AppSettings>
     wordGroups?: CustomWordGroup[]
     wordbook?: WordbookEntry[]
     completedSlices?: Record<string, boolean>
   }) {
     if (payload.settings) {
-      setSettings(payload.settings)
-      setPlaybackRate(payload.settings.defaultPlaybackRate)
-      setLoopSentence(payload.settings.defaultLoopSentence)
-      setBlindMode(payload.settings.defaultBlindMode)
+      // P0-02: Merge sanitized backup settings while preserving local machine credentials
+      const merged: AppSettings = {
+        ...settings,
+        ...payload.settings,
+        aiApiKey: settings.aiApiKey,
+        ttsOpenAiApiKey: settings.ttsOpenAiApiKey,
+        importCookiesFile: settings.importCookiesFile,
+        importProxy: settings.importProxy,
+      }
+      setSettings(merged)
+      setPlaybackRate(merged.defaultPlaybackRate)
+      setLoopSentence(merged.defaultLoopSentence)
+      setBlindMode(merged.defaultBlindMode)
     }
     if (Array.isArray(payload.wordGroups) && payload.wordGroups.length > 0) {
       setWordGroups(payload.wordGroups)
@@ -1115,8 +1287,49 @@ export function App() {
         </div>
       </header>
 
+      {/* P0-03: Visible fail-closed alert when localStorage fails / hits quota */}
+      {storageError && (
+        <div className="storage-error-banner" role="alert">
+          <AlertTriangle size={15} />
+          <span>{storageError}</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setSettingsOpen(true)}
+          >
+            打开设置导出备份
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setStorageError(null)}
+            title="关闭提示"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="loading-state">正在加载字幕与习语索引...</div>
+      ) : loadError ? (
+        <div className="loading-state">
+          <h2 style={{ marginTop: 0, color: '#f8fafc' }}>字幕加载失败</h2>
+          <p className="muted" style={{ marginBottom: 16 }}>
+            {loadError}
+          </p>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button
+              className="btn btn-primary"
+              onClick={() => setReloadNonce((n) => n + 1)}
+            >
+              <RefreshCw size={15} /> 重新加载
+            </button>
+            <button className="btn btn-ghost" onClick={() => setLibraryOpen(true)}>
+              <Film size={15} /> 切换其他视频 (⌘K)
+            </button>
+          </div>
+        </div>
       ) : !dataset ? (
         <div className="loading-state">
           <h2 style={{ marginTop: 0, color: '#f8fafc' }}>欢迎使用 EchoLab</h2>
@@ -1402,8 +1615,13 @@ export function App() {
                 ref={playerRef}
                 videoId={dataset.youtubeId}
                 playbackRate={playbackRate}
+                isDemoMode={dataset.id === 'demo-welcome'}
+                demoActiveText={activeSegment?.text || ''}
+                demoPlaying={demoPlaying}
+                onDemoPlayCurrent={() => void handleDemoSpeakSegment(activeSegment)}
                 onTimeUpdate={handlePlayerTimeUpdate}
                 onPlayingChange={setIsPlaying}
+                onRateChange={(actual) => setPlaybackRate(actual)}
                 onRangeEnded={() => {
                   const cb = rangeEndCallbackRef.current
                   rangeEndCallbackRef.current = null
@@ -1677,7 +1895,7 @@ export function App() {
 
             <InspectorPanel
               inspected={inspected}
-              followMode={followInspector}
+              inspectorMode={inspectorMode}
               activeSegmentExpressions={activeSegmentExpressions}
               wordbookTermSet={wordbookTermSet}
               settings={settings}
@@ -1697,7 +1915,23 @@ export function App() {
               noteInput={noteInput}
               saveGroup={saveGroup}
               savedToast={savedToast}
-              onToggleFollowMode={() => setFollowInspector((v) => !v)}
+              onToggleFollowMode={() =>
+                setInspectorMode((prev) =>
+                  prev.kind === 'following' ? { kind: 'pinned' } : { kind: 'following' }
+                )
+              }
+              onEditorOpenChange={(open) => {
+                setInspectorMode((prev) => {
+                  if (open) {
+                    const returnTo = prev.kind === 'following' ? 'following' : 'pinned'
+                    return { kind: 'editing', returnTo }
+                  }
+                  if (prev.kind === 'editing') {
+                    return { kind: prev.returnTo }
+                  }
+                  return prev
+                })
+              }}
               onChangeNote={setNoteInput}
               onChangeSaveGroup={setSaveGroup}
               onAddGroup={(label) => handleAddWordGroup(label)}

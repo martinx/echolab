@@ -27,12 +27,15 @@ interface Props {
   onClose: () => void
   onSelectVideo: (videoId: string) => void
   onAutoImportedVideo: (meta: VideoMeta, dataset: VideoDataset) => void
-  onImportCustomVideo: (meta: VideoMeta, dataset: VideoDataset) => void
+  onImportCustomVideo: (
+    meta: VideoMeta,
+    dataset: VideoDataset
+  ) => { ok: boolean; error?: string }
   onDeleteCustomVideo: (videoId: string) => void
   onUpdateVideoMeta: (
     videoId: string,
     patch: { title: string; speakers: string; accent: string; tags: string[] }
-  ) => Promise<void> | void
+  ) => Promise<{ ok: boolean; error?: string }>
 }
 
 const ACCENT_SUGGESTIONS = [
@@ -68,6 +71,8 @@ export function LibraryModal({
   const [editSpeakers, setEditSpeakers] = useState('')
   const [editAccent, setEditAccent] = useState('')
   const [editTags, setEditTags] = useState('')
+  const [editSaving, setEditSaving] = useState(false)
+  const [editErr, setEditErr] = useState<string | null>(null)
 
   // One-input automatic import
   const [urlInput, setUrlInput] = useState('')
@@ -255,7 +260,11 @@ export function LibraryModal({
         rawTranscript: subInput,
         targetSliceSeconds: settings.targetSliceSeconds,
       })
-      onImportCustomVideo(meta, dataset)
+      const result = onImportCustomVideo(meta, dataset)
+      if (!result.ok) {
+        setImportErr(result.error || '浏览器存储空间不足，无法保存该视频，请先导出备份并清理旧数据。')
+        return
+      }
       setUrlInput('')
       setTitleInput('')
       setSpeakersInput('')
@@ -361,12 +370,19 @@ export function LibraryModal({
                       }}
                       onMouseEnter={() => setCursor(idx)}
                     >
-                      <img
-                        className="lib-thumb"
-                        src={`https://i.ytimg.com/vi/${v.youtubeId}/mqdefault.jpg`}
-                        alt={v.title}
-                        loading="lazy"
-                      />
+                      {v.id === 'demo-welcome' ? (
+                        <div className="lib-thumb lib-thumb-demo">
+                          <Sparkles size={22} />
+                          <span>MIT Demo</span>
+                        </div>
+                      ) : (
+                        <img
+                          className="lib-thumb"
+                          src={`https://i.ytimg.com/vi/${v.youtubeId}/mqdefault.jpg`}
+                          alt={v.title}
+                          loading="lazy"
+                        />
+                      )}
                       <div className="lib-info">
                         {isEditing ? (
                           <div className="lib-meta-editor" onClick={(e) => e.stopPropagation()}>
@@ -398,30 +414,55 @@ export function LibraryModal({
                               <button
                                 type="button"
                                 className="btn btn-primary"
+                                disabled={editSaving}
                                 onClick={async () => {
                                   const nextTags = editTags
                                     .split(/[,，]/)
                                     .map((t) => t.trim())
                                     .filter(Boolean)
-                                  await onUpdateVideoMeta(v.id, {
-                                    title: editTitle.trim() || v.title,
-                                    speakers: editSpeakers.trim() || v.speakers,
-                                    accent: editAccent.trim() || v.accent,
-                                    tags: nextTags.length ? nextTags : v.tags,
-                                  })
-                                  setEditingId(null)
+                                  setEditSaving(true)
+                                  setEditErr(null)
+                                  try {
+                                    const res = await onUpdateVideoMeta(v.id, {
+                                      title: editTitle.trim() || v.title,
+                                      speakers: editSpeakers.trim() || v.speakers,
+                                      accent: editAccent.trim() || v.accent,
+                                      tags: nextTags.length ? nextTags : v.tags,
+                                    })
+                                    if (!res.ok) {
+                                      setEditErr(res.error || '保存视频信息失败，请重试。')
+                                      return
+                                    }
+                                    setEditingId(null)
+                                  } finally {
+                                    setEditSaving(false)
+                                  }
                                 }}
                               >
-                                <Check size={13} /> 保存
+                                {editSaving ? (
+                                  <Loader2 size={13} className="spin" />
+                                ) : (
+                                  <Check size={13} />
+                                )}{' '}
+                                保存
                               </button>
                               <button
                                 type="button"
                                 className="btn btn-ghost"
-                                onClick={() => setEditingId(null)}
+                                disabled={editSaving}
+                                onClick={() => {
+                                  setEditErr(null)
+                                  setEditingId(null)
+                                }}
                               >
                                 取消
                               </button>
                             </div>
+                            {editErr && (
+                              <div className="error-banner" style={{ marginTop: 6 }}>
+                                {editErr}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <>
@@ -434,6 +475,7 @@ export function LibraryModal({
                                   title="编辑视频标题、演讲者、口音或主题标签"
                                   onClick={(e) => {
                                     e.stopPropagation()
+                                    setEditErr(null)
                                     setEditingId(v.id)
                                     setEditTitle(v.title)
                                     setEditSpeakers(v.speakers)

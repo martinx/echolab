@@ -1,25 +1,54 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { DEFAULT_SETTINGS } from './storage'
 import {
+  clearTtsMemoryCache,
   EDGE_NEURAL_VOICES,
   makeTtsMemoryKey,
+  playNaturalSpeech,
   shouldPreferDictionaryHumanAudio,
+  stopCurrentSpeechPlayback,
 } from './ttsPlayer'
 
-describe('hybrid neural TTS player helpers', () => {
-  it('prefers real human dictionary audio for single US/UK words, but uses neural TTS for phrases and Indian accent practice', () => {
+const origFetch = globalThis.fetch
+const origAudio = globalThis.Audio
+const origCreateObjectURL = URL.createObjectURL
+const origRevokeObjectURL = URL.revokeObjectURL
+
+afterEach(() => {
+  stopCurrentSpeechPlayback()
+  clearTtsMemoryCache()
+  globalThis.fetch = origFetch
+  globalThis.Audio = origAudio
+  URL.createObjectURL = origCreateObjectURL
+  URL.revokeObjectURL = origRevokeObjectURL
+})
+
+describe('hybrid neural TTS player helpers & concurrency safety (P1-08)', () => {
+  it('prefers real human dictionary audio for single US/UK words, respects strictLocalMode & special accents', () => {
     expect(
       shouldPreferDictionaryHumanAudio(
         'harness',
         'https://api.dictionaryapi.dev/media/pronunciations/en/harness-us.mp3',
-        'en-US-AndrewMultilingualNeural'
+        'en-US-AndrewMultilingualNeural',
+        false
       )
     ).toBe(true)
 
     expect(
       shouldPreferDictionaryHumanAudio(
+        'harness',
+        'https://api.dictionaryapi.dev/media/pronunciations/en/harness-us.mp3',
+        'en-US-AndrewMultilingualNeural',
+        true
+      )
+    ).toBe(false)
+
+    expect(
+      shouldPreferDictionaryHumanAudio(
         'set up',
         'https://example.com/set.mp3',
-        'en-US-AndrewMultilingualNeural'
+        'en-US-AndrewMultilingualNeural',
+        false
       )
     ).toBe(false)
 
@@ -27,16 +56,18 @@ describe('hybrid neural TTS player helpers', () => {
       shouldPreferDictionaryHumanAudio(
         'harness',
         'https://api.dictionaryapi.dev/media/pronunciations/en/harness-us.mp3',
-        'en-IN-PrabhatNeural'
+        'en-IN-PrabhatNeural',
+        false
       )
     ).toBe(false)
   })
 
-  it('builds distinct cache keys across voices, rates, and engines', () => {
+  it('builds distinct cache keys across voices, endpoints, rates, and engines', () => {
     const k1 = makeTtsMemoryKey('Zoom Out', {
       ttsEngine: 'edge-neural',
       ttsVoice: 'en-US-AndrewMultilingualNeural',
       ttsRate: '+0%',
+      ttsOpenAiBaseUrl: 'http://127.0.0.1:8880/v1',
       ttsOpenAiModel: 'kokoro',
       ttsOpenAiVoice: 'af_heart',
     })
@@ -44,10 +75,55 @@ describe('hybrid neural TTS player helpers', () => {
       ttsEngine: 'edge-neural',
       ttsVoice: 'en-IN-PrabhatNeural',
       ttsRate: '+0%',
+      ttsOpenAiBaseUrl: 'http://127.0.0.1:8880/v1',
       ttsOpenAiModel: 'kokoro',
       ttsOpenAiVoice: 'af_heart',
     })
     expect(k1).not.toBe(k2)
     expect(EDGE_NEURAL_VOICES.some((v) => v.id === 'en-IN-PrabhatNeural')).toBe(true)
+  })
+
+  it('prevents slow earlier TTS request (40ms) from hijacking faster newer click (1ms) (P1-08)', async () => {
+    const playedOrder: string[] = []
+    let urlCounter = 0
+
+    URL.createObjectURL = () => `blob:mock-${++urlCounter}`
+    URL.revokeObjectURL = () => {}
+
+    class MockAudio {
+      src: string
+      currentTime = 0
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(src: string) {
+        this.src = src
+      }
+      play() {
+        playedOrder.push(this.src)
+        setTimeout(() => this.onended?.(), 5)
+        return Promise.resolve()
+      }
+      pause() {}
+    }
+    ;(globalThis as unknown as { Audio: typeof Audio }).Audio = MockAudio as unknown as typeof Audio
+
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}')) as { text?: string }
+      const delayMs = body.text === 'first slow click' ? 40 : 1
+      await new Promise((r) => setTimeout(r, delayMs))
+      return new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/mpeg' },
+      })
+    }) as unknown as typeof fetch
+
+    const p1 = playNaturalSpeech({ text: 'first slow click', settings: DEFAULT_SETTINGS })
+    const p2 = playNaturalSpeech({ text: 'second fast click', settings: DEFAULT_SETTINGS })
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.source).toBe('canceled')
+    expect(r2.source).toBe('neural')
+    // Only the second click's audio must ever play; the slow first click must NOT interrupt!
+    expect(playedOrder.length).toBe(1)
   })
 })

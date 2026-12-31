@@ -1,3 +1,21 @@
 {
-  "videos": []
+  "videos": [
+    {
+      "id": "demo-welcome",
+      "youtubeId": "demo-welcome",
+      "title": "EchoLab Interactive Demo: Scaling a Distributed API & Cache Layer (MIT Original)",
+      "speakers": "Alex (Staff Engineer), Maya (Tech Lead)",
+      "accent": "US English (Demo)",
+      "durationTs": "01:08",
+      "sliceCount": 1,
+      "segmentCount": 8,
+      "expressionCount": 8,
+      "tags": [
+        "Interactive Demo",
+        "Distributed Systems",
+        "API Design"
+      ],
+      "recommendedStartSlice": 0
+    }
+  ]
 }

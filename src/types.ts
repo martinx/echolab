@@ -130,6 +130,7 @@ export interface AppSettings {
   ttsOpenAiModel: string
   ttsOpenAiVoice: string
   ttsOpenAiApiKey: string
+  strictLocalMode: boolean
 }
 
 export interface AiTermAnalysis {

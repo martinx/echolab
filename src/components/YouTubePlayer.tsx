@@ -1,8 +1,18 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { Headphones, Play, Pause } from 'lucide-react'
 import { resolveSupportedPlaybackRate } from '../utils/playbackRate'
 
+export type PlaybackRangeMode = 'sentence' | 'slice' | 'ab'
+
 export interface YouTubePlayerHandle {
-  playRange: (start: number, end: number, loop: boolean, rate?: number) => void
+  playRange: (
+    start: number,
+    end: number,
+    loop: boolean,
+    rate?: number,
+    mode?: PlaybackRangeMode
+  ) => void
+  setLoop: (loop: boolean) => void
   seekTo: (sec: number, autoPlay?: boolean) => void
   pause: () => void
   togglePlay: () => void
@@ -12,8 +22,13 @@ export interface YouTubePlayerHandle {
 interface Props {
   videoId: string
   playbackRate: number
+  isDemoMode?: boolean
+  demoActiveText?: string
+  demoPlaying?: boolean
+  onDemoPlayCurrent?: () => void
   onTimeUpdate?: (sec: number, playing: boolean) => void
   onPlayingChange?: (playing: boolean) => void
+  onRateChange?: (actualRate: number) => void
   onRangeEnded?: () => void
 }
 
@@ -28,6 +43,7 @@ declare global {
           events?: {
             onReady?: () => void
             onStateChange?: (e: { data: number }) => void
+            onPlaybackRateChange?: (e: { data: number }) => void
           }
         }
       ) => YTPlayerInstance
@@ -70,7 +86,18 @@ function ensureYouTubeApi(): Promise<void> {
 }
 
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function YouTubePlayer(
-  { videoId, playbackRate, onTimeUpdate, onPlayingChange, onRangeEnded },
+  {
+    videoId,
+    playbackRate,
+    isDemoMode = false,
+    demoActiveText = '',
+    demoPlaying = false,
+    onDemoPlayCurrent,
+    onTimeUpdate,
+    onPlayingChange,
+    onRateChange,
+    onRangeEnded,
+  },
   ref
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -78,9 +105,14 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   const readyRef = useRef(false)
   const desiredRateRef = useRef(playbackRate)
   desiredRateRef.current = playbackRate
-  const rangeRef = useRef<{ start: number; end: number; loop: boolean } | null>(null)
-  const callbacksRef = useRef({ onTimeUpdate, onPlayingChange, onRangeEnded })
-  callbacksRef.current = { onTimeUpdate, onPlayingChange, onRangeEnded }
+  const rangeRef = useRef<{
+    start: number
+    end: number
+    loop: boolean
+    mode: PlaybackRangeMode
+  } | null>(null)
+  const callbacksRef = useRef({ onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded })
+  callbacksRef.current = { onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded }
 
   const applyRateToPlayer = (p: YTPlayerInstance | null, rate: number) => {
     if (!p || !readyRef.current) return
@@ -92,6 +124,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   }
 
   useEffect(() => {
+    if (isDemoMode) {
+      readyRef.current = false
+      playerRef.current = null
+      return
+    }
     let cancelled = false
     ensureYouTubeApi().then(() => {
       if (cancelled || !containerRef.current || !window.YT) return
@@ -120,6 +157,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
             }
             callbacksRef.current.onPlayingChange?.(playing)
           },
+          onPlaybackRateChange: (e) => {
+            if (typeof e?.data === 'number' && Number.isFinite(e.data)) {
+              callbacksRef.current.onRateChange?.(e.data)
+            }
+          },
         },
       })
     })
@@ -133,8 +175,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
 
       const range = rangeRef.current
       if (range && playing) {
-        // If the user manually scrubbed YouTube's timeline far outside the active range, release the range lock
-        if (t < range.start - 1.5 || t > range.end + 2.5) {
+        // If the user manually scrubbed YouTube's timeline outside the active range, release the range lock
+        if (t < range.start - 1.2 || t > range.end + 1.8) {
           rangeRef.current = null
         } else if (t >= range.end) {
           if (range.loop) {
@@ -163,24 +205,38 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       }
       playerRef.current = null
     }
-  }, [videoId])
+  }, [videoId, isDemoMode])
 
   useEffect(() => {
-    applyRateToPlayer(playerRef.current, playbackRate)
-  }, [playbackRate])
+    if (!isDemoMode) {
+      applyRateToPlayer(playerRef.current, playbackRate)
+    }
+  }, [playbackRate, isDemoMode])
 
   useImperativeHandle(ref, () => ({
-    playRange(start, end, loop, rate) {
+    playRange(start, end, loop, rate, mode = 'sentence') {
+      if (isDemoMode) {
+        onDemoPlayCurrent?.()
+        return
+      }
       const p = playerRef.current
       if (!p || !readyRef.current) return
       const nextRate = rate ?? desiredRateRef.current
       desiredRateRef.current = nextRate
       applyRateToPlayer(p, nextRate)
-      rangeRef.current = { start, end: Math.max(start + 1, end), loop }
+      // Preserve sub-second precision (minimum 0.25s instead of forcing 1.0s)
+      rangeRef.current = { start, end: Math.max(start + 0.25, end), loop, mode }
       p.seekTo(start, true)
       p.playVideo()
     },
+    setLoop(loop) {
+      // P1-02: immediately update active sentence-loop behavior mid-playback without affecting slice/AB playback
+      if (rangeRef.current && rangeRef.current.mode === 'sentence') {
+        rangeRef.current = { ...rangeRef.current, loop }
+      }
+    },
     seekTo(sec, autoPlay = true) {
+      if (isDemoMode) return
       const p = playerRef.current
       if (!p || !readyRef.current) return
       rangeRef.current = null
@@ -193,6 +249,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       playerRef.current?.pauseVideo()
     },
     togglePlay() {
+      if (isDemoMode) {
+        onDemoPlayCurrent?.()
+        return
+      }
       const p = playerRef.current
       if (!p || !readyRef.current) return
       if (p.getPlayerState() === window.YT?.PlayerState.PLAYING) {
@@ -206,6 +266,21 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       applyRateToPlayer(playerRef.current, rate)
     },
   }))
+
+  if (isDemoMode) {
+    return (
+      <div className="yt-shell demo-player-shell">
+        <div className="demo-player-badge">
+          <Headphones size={15} /> 内置原创 MIT 演练课程（无需 YouTube / 无需任何外部依赖即可体验）
+        </div>
+        <div className="demo-player-quote">“{demoActiveText || '点击下方任意一句即可朗读演练'}”</div>
+        <button type="button" className="btn btn-primary" onClick={onDemoPlayCurrent}>
+          {demoPlaying ? <Pause size={14} /> : <Play size={14} />}
+          {demoPlaying ? '朗读中...' : '朗读当前演练句'}
+        </button>
+      </div>
+    )
+  }
 
   return (
     <div className="yt-shell">

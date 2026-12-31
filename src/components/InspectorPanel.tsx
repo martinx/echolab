@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -43,6 +43,7 @@ import {
   extractTranscriptCollocations,
   findRelatedIdiomsAndPhrases,
 } from '../utils/dictionary'
+import { createLatestRequestGuard, type InspectorMode } from '../utils/asyncGuard'
 import { extractSentenceKeyWords } from '../utils/syncTime'
 import { playNaturalSpeech } from '../utils/ttsPlayer'
 
@@ -73,7 +74,7 @@ const POS_ZH: Record<string, string> = {
 
 interface Props {
   inspected: InspectedTerm | null
-  followMode: boolean
+  inspectorMode: InspectorMode
   activeSegmentExpressions: ExpressionItem[]
   wordbookTermSet: Set<string>
   settings: AppSettings
@@ -89,6 +90,7 @@ interface Props {
   saveGroup: string
   savedToast: string | null
   onToggleFollowMode: () => void
+  onEditorOpenChange: (open: boolean) => void
   onChangeNote: (val: string) => void
   onChangeSaveGroup: (groupId: string) => void
   onAddGroup: (label: string) => void
@@ -121,7 +123,7 @@ function highlightTermInSentence(text: string, term: string) {
 
 export function InspectorPanel({
   inspected,
-  followMode,
+  inspectorMode,
   activeSegmentExpressions,
   wordbookTermSet,
   settings,
@@ -137,6 +139,7 @@ export function InspectorPanel({
   saveGroup,
   savedToast,
   onToggleFollowMode,
+  onEditorOpenChange,
   onChangeNote,
   onChangeSaveGroup,
   onAddGroup,
@@ -148,6 +151,7 @@ export function InspectorPanel({
   onRetryLookup,
   onOpenSettings,
 }: Props) {
+  const followMode = inspectorMode.kind === 'following'
   const [activeTab, setActiveTab] = useState<InspectorTab>('contexts')
   const [editorOpen, setEditorOpen] = useState(false)
   const [aiAnalysis, setAiAnalysis] = useState<AiTermAnalysis | null>(null)
@@ -159,6 +163,19 @@ export function InspectorPanel({
   const [sentAiLoading, setSentAiLoading] = useState(false)
   const [sentAiError, setSentAiError] = useState<string | null>(null)
   const [speakingText, setSpeakingText] = useState<string | null>(null)
+
+  const termAiGuardRef = useRef(createLatestRequestGuard())
+  const termAiAbortRef = useRef<AbortController | null>(null)
+  const sentAiGuardRef = useRef(createLatestRequestGuard())
+  const sentAiAbortRef = useRef<AbortController | null>(null)
+
+  const setEditorOpenSynced = useCallback(
+    (next: boolean) => {
+      setEditorOpen(next)
+      onEditorOpenChange(next)
+    },
+    [onEditorOpenChange]
+  )
 
   const handleSpeak = useCallback(
     async (text: string, dictionaryAudioUrl?: string) => {
@@ -172,21 +189,33 @@ export function InspectorPanel({
     [settings]
   )
 
-  // Close maintenance drawer whenever inspected term changes
+  // Close maintenance drawer when user explicitly inspects a different term (never while actively editing)
   useEffect(() => {
-    setEditorOpen(false)
+    if (inspectorMode.kind !== 'editing' && editorOpen) {
+      setEditorOpen(false)
+    }
   }, [inspected?.term])
 
-  // Load cached sentence AI analysis whenever activeSegment changes
+  // Load cached sentence AI analysis whenever activeSegment or AI model/provider/language changes
   useEffect(() => {
+    sentAiGuardRef.current.invalidate()
+    sentAiAbortRef.current?.abort()
+    setSentAiLoading(false)
     setSentAiError(null)
     if (!activeSegment) {
       setSentAi(null)
       return
     }
-    const langMode = settings.aiLanguageMode || 'bilingual'
-    setSentAi(getCachedSentenceAnalysis(videoId, activeSegment.id, langMode))
-  }, [videoId, activeSegment?.id, settings.aiLanguageMode])
+    setSentAi(getCachedSentenceAnalysis(videoId, activeSegment.id, settings, activeSegment.text))
+  }, [
+    videoId,
+    activeSegment?.id,
+    activeSegment?.text,
+    settings.aiProvider,
+    settings.aiBaseUrl,
+    settings.aiModel,
+    settings.aiLanguageMode,
+  ])
 
   const sentenceKeyWords = useMemo(
     () => (activeSegment ? extractSentenceKeyWords(activeSegment.text, 9) : []),
@@ -195,31 +224,54 @@ export function InspectorPanel({
 
   async function runSentenceAi(forceRefresh = false) {
     if (!activeSegment || !settings.aiEnabled) return
-    const langMode = settings.aiLanguageMode || 'bilingual'
+    const targetVideoId = videoId
+    const targetSegId = activeSegment.id
+    const targetSentence = activeSegment.text
+    const targetSettings = settings
+
     if (!forceRefresh) {
-      const cached = getCachedSentenceAnalysis(videoId, activeSegment.id, langMode)
+      const cached = getCachedSentenceAnalysis(
+        targetVideoId,
+        targetSegId,
+        targetSettings,
+        targetSentence
+      )
       if (cached) {
         setSentAi(cached)
         setSentAiError(null)
         return
       }
     }
+
+    sentAiAbortRef.current?.abort()
+    const controller = new AbortController()
+    sentAiAbortRef.current = controller
+    const token = sentAiGuardRef.current.next()
+
     setSentAiLoading(true)
     setSentAiError(null)
     try {
       const res = await analyzeSentenceWithAi({
-        settings,
+        settings: targetSettings,
         videoTitle,
-        segId: activeSegment.id,
-        sentence: activeSegment.text,
+        segId: targetSegId,
+        sentence: targetSentence,
         surroundingContext,
+        signal: controller.signal,
       })
-      saveCachedSentenceAnalysis(videoId, activeSegment.id, res, langMode)
-      setSentAi(res)
+      // Always cache under its own exact context key
+      saveCachedSentenceAnalysis(targetVideoId, targetSegId, res, targetSettings, targetSentence)
+      // Only update visible UI if this request is still the latest active one (P1-05)
+      if (sentAiGuardRef.current.isCurrent(token)) {
+        setSentAi(res)
+      }
     } catch (e) {
+      if (controller.signal.aborted || !sentAiGuardRef.current.isCurrent(token)) return
       setSentAiError(e instanceof Error ? e.message : String(e))
     } finally {
-      setSentAiLoading(false)
+      if (sentAiGuardRef.current.isCurrent(token)) {
+        setSentAiLoading(false)
+      }
     }
   }
 
@@ -238,48 +290,85 @@ export function InspectorPanel({
   const runAiExplain = useCallback(
     async (forceRefresh = false) => {
       if (!inspected || !settings.aiEnabled) return
-      const segId = contextSentenceObj.segId || 'global'
-      const langMode = settings.aiLanguageMode || 'bilingual'
+      const targetVideoId = videoId
+      const targetSegId = contextSentenceObj.segId || 'global'
+      const targetTerm = inspected.term
+      const targetSentence = contextSentenceObj.text || inspected.term
+      const targetSettings = settings
+
       if (!forceRefresh) {
-        const cached = getCachedTermAnalysis(videoId, segId, inspected.term, langMode)
+        const cached = getCachedTermAnalysis(
+          targetVideoId,
+          targetSegId,
+          targetTerm,
+          targetSettings,
+          targetSentence
+        )
         if (cached) {
           setAiAnalysis(cached)
           setAiError(null)
           return
         }
       }
+
+      termAiAbortRef.current?.abort()
+      const controller = new AbortController()
+      termAiAbortRef.current = controller
+      const token = termAiGuardRef.current.next()
+
       setAiLoading(true)
       setAiError(null)
       try {
         const res = await analyzeTermWithAi({
-          settings,
+          settings: targetSettings,
           videoTitle,
-          term: inspected.term,
-          sentence: contextSentenceObj.text || inspected.term,
+          term: targetTerm,
+          sentence: targetSentence,
           surroundingContext,
+          signal: controller.signal,
         })
-        saveCachedTermAnalysis(videoId, segId, inspected.term, res, langMode)
-        setAiAnalysis(res)
+        saveCachedTermAnalysis(
+          targetVideoId,
+          targetSegId,
+          targetTerm,
+          res,
+          targetSettings,
+          targetSentence
+        )
+        if (termAiGuardRef.current.isCurrent(token)) {
+          setAiAnalysis(res)
+        }
       } catch (e) {
+        if (controller.signal.aborted || !termAiGuardRef.current.isCurrent(token)) return
         setAiError(e instanceof Error ? e.message : String(e))
       } finally {
-        setAiLoading(false)
+        if (termAiGuardRef.current.isCurrent(token)) {
+          setAiLoading(false)
+        }
       }
     },
     [inspected, settings, videoId, videoTitle, contextSentenceObj, surroundingContext]
   )
 
-  // Load cached AI analysis immediately when term changes;
-  // auto-trigger ONLY when user pinned/explicitly opened AI tab (avoid spamming Ollama during playback follow)
+  // Load cached AI analysis immediately when term/model/sentence changes;
+  // abort any stale in-flight request so old response A never overwrites new term B (P1-05)
   useEffect(() => {
+    termAiGuardRef.current.invalidate()
+    termAiAbortRef.current?.abort()
+    setAiLoading(false)
     if (!inspected) {
       setAiAnalysis(null)
       setAiError(null)
       return
     }
     const segId = contextSentenceObj.segId || 'global'
-    const langMode = settings.aiLanguageMode || 'bilingual'
-    const cached = getCachedTermAnalysis(videoId, segId, inspected.term, langMode)
+    const cached = getCachedTermAnalysis(
+      videoId,
+      segId,
+      inspected.term,
+      settings,
+      contextSentenceObj.text || inspected.term
+    )
     setAiAnalysis(cached)
     setAiError(null)
     if (activeTab === 'ai' && !cached && settings.aiEnabled && !followMode) {
@@ -288,10 +377,14 @@ export function InspectorPanel({
   }, [
     inspected?.term,
     contextSentenceObj.segId,
+    contextSentenceObj.text,
     videoId,
     activeTab,
     followMode,
     settings.aiEnabled,
+    settings.aiProvider,
+    settings.aiBaseUrl,
+    settings.aiModel,
     settings.aiLanguageMode,
     runAiExplain,
   ])
@@ -338,13 +431,19 @@ export function InspectorPanel({
             className={`follow-pill ${followMode ? 'following' : 'pinned'}`}
             onClick={onToggleFollowMode}
             title={
-              followMode
-                ? '当前自动跟随正在播放的字幕句（点词/查释会自动锁定防打断）'
-                : '已锁定当前词条不被播放刷走，点击恢复自动跟随字幕'
+              inspectorMode.kind === 'editing'
+                ? '正在编辑词本备注，已临时锁定防播放覆盖（保存或取消后自动恢复）'
+                : followMode
+                  ? '当前自动跟随正在播放的字幕句（点词/查释会自动锁定防打断）'
+                  : '已锁定当前词条不被播放刷走，点击恢复自动跟随字幕'
             }
           >
             {followMode ? <Link2 size={11} /> : <Pin size={11} />}
-            {followMode ? '跟随字幕' : '已锁定 · 恢复跟随'}
+            {inspectorMode.kind === 'editing'
+              ? '编辑中 · 已锁定'
+              : followMode
+                ? '跟随字幕'
+                : '已锁定 · 恢复跟随'}
           </button>
         </div>
       </div>
@@ -531,7 +630,7 @@ export function InspectorPanel({
                       ? `已收录在「${savedGroupObj?.label || '词本'}」，点击编辑备注/分类`
                       : '加入词本 / 编辑备注与分类'
                   }
-                  onClick={() => setEditorOpen((v) => !v)}
+                  onClick={() => setEditorOpenSynced(!editorOpen)}
                 >
                   {savedEntry ? <BookmarkCheck size={14} /> : <BookmarkPlus size={14} />}
                 </button>
@@ -540,7 +639,7 @@ export function InspectorPanel({
                   <button
                     type="button"
                     className="saved-group-chip"
-                    onClick={() => setEditorOpen((v) => !v)}
+                    onClick={() => setEditorOpenSynced(!editorOpen)}
                     title="点击修改词本备注或调整分类"
                   >
                     <span className="pill-dot" style={{ background: savedGroupObj.color }} />
@@ -574,7 +673,7 @@ export function InspectorPanel({
                 <button
                   type="button"
                   className="icon-btn"
-                  onClick={() => setEditorOpen(false)}
+                  onClick={() => setEditorOpenSynced(false)}
                   title="收起"
                 >
                   <X size={13} />
@@ -613,7 +712,7 @@ export function InspectorPanel({
                   className="btn btn-primary btn-grow"
                   onClick={() => {
                     onSaveToWordbook()
-                    setEditorOpen(false)
+                    setEditorOpenSynced(false)
                   }}
                 >
                   <Check size={14} /> {savedEntry ? '更新词条' : '加入词本'}
@@ -625,7 +724,7 @@ export function InspectorPanel({
                     title="从词本移出"
                     onClick={() => {
                       onRemoveFromWordbook(savedEntry.id)
-                      setEditorOpen(false)
+                      setEditorOpenSynced(false)
                     }}
                   >
                     <Trash2 size={14} />

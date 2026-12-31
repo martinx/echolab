@@ -26,35 +26,63 @@ export const TTS_RATE_OPTIONS = [
 ]
 
 const blobCache = new Map<string, string>()
+let playSeq = 0
+let activeAbort: AbortController | null = null
 let activeAudio: HTMLAudioElement | null = null
+let activeCancelResolve: (() => void) | null = null
 
-export function makeTtsMemoryKey(text: string, settings: Pick<AppSettings, 'ttsEngine' | 'ttsVoice' | 'ttsRate' | 'ttsOpenAiModel' | 'ttsOpenAiVoice'>): string {
+export function makeTtsMemoryKey(
+  text: string,
+  settings: Pick<
+    AppSettings,
+    'ttsEngine' | 'ttsVoice' | 'ttsRate' | 'ttsOpenAiBaseUrl' | 'ttsOpenAiModel' | 'ttsOpenAiVoice'
+  >
+): string {
   const clean = text.replace(/\s+/g, ' ').trim().toLowerCase()
   const voice = settings.ttsEngine === 'openai-compat' ? settings.ttsOpenAiVoice : settings.ttsVoice
-  return `${settings.ttsEngine}|${settings.ttsOpenAiModel}|${voice}|${settings.ttsRate}|${clean}`
+  const base =
+    settings.ttsEngine === 'openai-compat'
+      ? (settings.ttsOpenAiBaseUrl || '').replace(/:\/\/[^/@]+@/, '://').replace(/\/+$/, '').toLowerCase()
+      : 'edge'
+  return `${settings.ttsEngine}|${base}|${settings.ttsOpenAiModel}|${voice}|${settings.ttsRate}|${clean}`
 }
 
 export function shouldPreferDictionaryHumanAudio(
   text: string,
   dictionaryAudioUrl: string | undefined,
-  ttsVoice: string
+  ttsVoice: string,
+  strictLocalMode = false
 ): boolean {
-  if (!dictionaryAudioUrl) return false
-  // Only use single-word dictionary recordings when user isn't explicitly training Indian/AU accent
+  if (strictLocalMode || !dictionaryAudioUrl) return false
   const isSingleWord = !/\s+/.test(text.trim())
   const wantsSpecialAccent = /^en-(IN|AU)-/i.test(ttsVoice)
   return isSingleWord && !wantsSpecialAccent
 }
 
-function stopCurrentPlayback() {
+export function stopCurrentSpeechPlayback(): void {
+  if (activeAbort) {
+    try {
+      activeAbort.abort()
+    } catch {
+      // ignore
+    }
+    activeAbort = null
+  }
   if (activeAudio) {
     try {
+      activeAudio.onended = null
+      activeAudio.onerror = null
       activeAudio.pause()
       activeAudio.currentTime = 0
     } catch {
       // ignore
     }
     activeAudio = null
+  }
+  if (activeCancelResolve) {
+    const fn = activeCancelResolve
+    activeCancelResolve = null
+    fn()
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -65,92 +93,168 @@ function stopCurrentPlayback() {
   }
 }
 
-function playAudioUrl(url: string): Promise<void> {
+export function clearTtsMemoryCache(): void {
+  for (const url of blobCache.values()) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // ignore
+    }
+  }
+  blobCache.clear()
+}
+
+function playAudioUrl(url: string, mySeq: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
-    stopCurrentPlayback()
+    if (mySeq !== playSeq) {
+      resolve(false)
+      return
+    }
+    stopCurrentSpeechPlayback()
     const audio = new Audio(url)
     activeAudio = audio
-    audio.onended = () => resolve()
-    audio.onerror = () => reject(new Error('Audio playback failed'))
-    audio.play().catch(reject)
+    let settled = false
+    const done = (played: boolean) => {
+      if (settled) return
+      settled = true
+      if (activeAudio === audio) activeAudio = null
+      activeCancelResolve = null
+      resolve(played)
+    }
+    activeCancelResolve = () => done(false)
+    audio.onended = () => done(true)
+    audio.onerror = () => {
+      if (settled) return
+      settled = true
+      if (activeAudio === audio) activeAudio = null
+      activeCancelResolve = null
+      reject(new Error('Audio playback failed'))
+    }
+    audio.play().catch((err) => {
+      if (settled) return
+      settled = true
+      if (activeAudio === audio) activeAudio = null
+      activeCancelResolve = null
+      reject(err)
+    })
   })
 }
 
-function speakBrowserFallback(text: string, voiceHint = 'en-US'): Promise<void> {
+function speakBrowserFallback(text: string, voiceHint: string, mySeq: number): Promise<boolean> {
   return new Promise((resolve) => {
-    stopCurrentPlayback()
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      resolve()
+    if (mySeq !== playSeq) {
+      resolve(false)
       return
     }
+    stopCurrentSpeechPlayback()
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      resolve(false)
+      return
+    }
+    let settled = false
+    const done = (played: boolean) => {
+      if (settled) return
+      settled = true
+      activeCancelResolve = null
+      resolve(played)
+    }
+    activeCancelResolve = () => done(false)
     try {
       const u = new SpeechSynthesisUtterance(text)
       const langPrefix = voiceHint.slice(0, 5) || 'en-US'
       u.lang = langPrefix
       const voices = window.speechSynthesis.getVoices?.() || []
-      // Prefer enhanced / natural OS voices over default robotic speech
       const preferred =
-        voices.find((v) => v.lang.startsWith(langPrefix) && /enhanced|premium|natural|samantha|daniel|ava|allison/i.test(v.name)) ||
+        voices.find(
+          (v) =>
+            v.lang.startsWith(langPrefix) &&
+            /enhanced|premium|natural|samantha|daniel|ava|allison/i.test(v.name)
+        ) ||
         voices.find((v) => v.lang.startsWith(langPrefix)) ||
         voices.find((v) => v.lang.startsWith('en'))
       if (preferred) u.voice = preferred
       u.rate = 0.94
-      u.onend = () => resolve()
-      u.onerror = () => resolve()
+      u.onend = () => done(true)
+      u.onerror = () => done(false)
       window.speechSynthesis.speak(u)
     } catch {
-      resolve()
+      done(false)
     }
   })
 }
 
 /**
- * Unified hybrid pronunciation player:
- * 1. Real human dictionary MP3 for single words (when available and accent matches)
- * 2. Local Neural TTS gateway (/api/tts -> Edge Neural or Kokoro/OpenAI-compat with disk+memory cache)
- * 3. Enhanced OS speechSynthesis fallback if offline
+ * Concurrency-safe hybrid pronunciation player (P1-08):
+ * - Every call increments `playSeq` and immediately aborts any previous in-flight synthesis or playback.
+ * - A slow earlier request NEVER hijacks or interrupts a newer click.
+ * - Revokes Blob URLs cleanly on cache eviction or playback failure.
  */
 export async function playNaturalSpeech(params: {
   text: string
   settings: AppSettings
   dictionaryAudioUrl?: string
-}): Promise<{ source: 'dictionary' | 'neural' | 'browser' }> {
+}): Promise<{ source: 'dictionary' | 'neural' | 'browser' | 'canceled' }> {
   const cleanText = params.text.replace(/\s+/g, ' ').trim()
-  if (!cleanText) return { source: 'browser' }
+  if (!cleanText) return { source: 'canceled' }
+
+  const mySeq = ++playSeq
+  stopCurrentSpeechPlayback()
+
+  // Respect Strict Local Mode (P0-04): disallow Microsoft Edge online TTS when strictLocalMode is enabled
+  const effectiveEngine =
+    params.settings.strictLocalMode && params.settings.ttsEngine === 'edge-neural'
+      ? 'browser'
+      : params.settings.ttsEngine
 
   // Tier 1: Real human dictionary audio for single words
   if (
-    shouldPreferDictionaryHumanAudio(cleanText, params.dictionaryAudioUrl, params.settings.ttsVoice) &&
+    shouldPreferDictionaryHumanAudio(
+      cleanText,
+      params.dictionaryAudioUrl,
+      params.settings.ttsVoice,
+      params.settings.strictLocalMode
+    ) &&
     params.dictionaryAudioUrl
   ) {
     try {
-      await playAudioUrl(params.dictionaryAudioUrl)
-      return { source: 'dictionary' }
+      const played = await playAudioUrl(params.dictionaryAudioUrl, mySeq)
+      if (mySeq !== playSeq) return { source: 'canceled' }
+      if (played) return { source: 'dictionary' }
     } catch {
-      // fall through to Neural TTS
+      if (mySeq !== playSeq) return { source: 'canceled' }
     }
   }
 
-  // Tier 2: Neural TTS (Edge Neural or OpenAI/Kokoro-compatible)
-  if (params.settings.ttsEngine !== 'browser') {
+  // Tier 2: Neural TTS (Edge Neural or Local Kokoro / OpenAI-compatible)
+  if (effectiveEngine !== 'browser') {
     const memKey = makeTtsMemoryKey(cleanText, params.settings)
     const cachedBlobUrl = blobCache.get(memKey)
     if (cachedBlobUrl) {
       try {
-        await playAudioUrl(cachedBlobUrl)
-        return { source: 'neural' }
+        const played = await playAudioUrl(cachedBlobUrl, mySeq)
+        if (mySeq !== playSeq) return { source: 'canceled' }
+        if (played) return { source: 'neural' }
       } catch {
+        try {
+          URL.revokeObjectURL(cachedBlobUrl)
+        } catch {
+          // ignore
+        }
         blobCache.delete(memKey)
+        if (mySeq !== playSeq) return { source: 'canceled' }
       }
     }
 
+    const ctrl = new AbortController()
+    activeAbort = ctrl
     try {
       const res = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
         body: JSON.stringify({
           text: cleanText,
-          engine: params.settings.ttsEngine,
+          engine: effectiveEngine,
           voice: params.settings.ttsVoice,
           rate: params.settings.ttsRate,
           proxy: params.settings.importProxy,
@@ -160,26 +264,43 @@ export async function playNaturalSpeech(params: {
           openaiApiKey: params.settings.ttsOpenAiApiKey,
         }),
       })
+      if (mySeq !== playSeq) return { source: 'canceled' }
+
       if (res.ok && res.headers.get('content-type')?.includes('audio')) {
         const blob = await res.blob()
+        if (mySeq !== playSeq) return { source: 'canceled' }
+
         const url = URL.createObjectURL(blob)
-        if (blobCache.size > 150) {
+        if (blobCache.size >= 150) {
           const firstKey = blobCache.keys().next().value
           if (firstKey) {
-            URL.revokeObjectURL(blobCache.get(firstKey)!)
+            const oldUrl = blobCache.get(firstKey)
+            if (oldUrl) {
+              try {
+                URL.revokeObjectURL(oldUrl)
+              } catch {
+                // ignore
+              }
+            }
             blobCache.delete(firstKey)
           }
         }
         blobCache.set(memKey, url)
-        await playAudioUrl(url)
-        return { source: 'neural' }
+        const played = await playAudioUrl(url, mySeq)
+        return { source: played && mySeq === playSeq ? 'neural' : 'canceled' }
       }
     } catch {
-      // fall through cleanly to OS speechSynthesis
+      if (mySeq !== playSeq) return { source: 'canceled' }
+    } finally {
+      if (activeAbort === ctrl) activeAbort = null
     }
   }
 
-  // Tier 3: Browser fallback
-  await speakBrowserFallback(cleanText, params.settings.ttsVoice || params.settings.speechLang)
-  return { source: 'browser' }
+  if (mySeq !== playSeq) return { source: 'canceled' }
+  const played = await speakBrowserFallback(
+    cleanText,
+    params.settings.ttsVoice || params.settings.speechLang,
+    mySeq
+  )
+  return { source: played && mySeq === playSeq ? 'browser' : 'canceled' }
 }

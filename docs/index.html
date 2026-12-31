@@ -798,17 +798,17 @@
         <p class="hero-sub">
           <span data-lang="en">
             EchoLab is a local-first listening, shadowing, and speaking studio built for engineers.
-            Paste any YouTube link to slice talks into focused drills, uncover hidden native idioms with your local LLM, shadow sentence-by-sentence, and review with context-cloze flashcards.
+            Start immediately with the built-in MIT demo lesson, or import YouTube talks with available English transcripts to slice drills, uncover idioms with your local LLM, shadow sentence-by-sentence, and review with context-cloze flashcards.
           </span>
           <span data-lang="zh">
-            专为开发者与技术从业者打造的本地优先英语精听工作台。只需粘贴任意 YouTube 链接，自动切分精听片段、调用本机 Ollama 模型结合原句精讲习语与工程隐喻、AB 对比跟读录音与自由复述润色，彻底告别“听着飘过去、开口卡壳”。
+            专为开发者与技术从业者打造的本地优先英语精听工作台。内置原创 MIT 演练课程开箱即用，也支持导入可获取英文字幕的 YouTube 技术视频，自动切分精听片段、调用本机 Ollama 模型结合原句精讲习语与工程隐喻、AB 对比跟读与自由复述润色。
           </span>
         </p>
 
         <div class="hero-cta">
           <a href="#quickstart" class="btn btn-primary">
-            <span data-lang="en">Start in 60 Seconds</span>
-            <span data-lang="zh">60 秒本地启动</span>
+            <span data-lang="en">Quick Start Locally</span>
+            <span data-lang="zh">本地快速启动</span>
           </a>
           <a
             href="https://github.com/martinx/echolab"
@@ -1102,12 +1102,12 @@
           <div class="card">
             <div class="card-icon amber">🔒</div>
             <h3>
-              <span data-lang="en">100% Local-First &amp; Private</span>
-              <span data-lang="zh">100% 本地隐私与零订阅</span>
+              <span data-lang="en">Local-First &amp; Transparent Data Flow</span>
+              <span data-lang="zh">本地优先与透明数据边界</span>
             </h3>
             <p>
-              <span data-lang="en">Zero cloud accounts, zero telemetry, zero monthly fees. Wordbook, SRS progress, AI caches, and JSON backups stay completely on your machine.</span>
-              <span data-lang="zh">无需注册、零数据上报、零月费订阅。词本、进度、AI 缓存与完整 JSON 备份全部掌握在你自己电脑里。</span>
+              <span data-lang="en">Local-first learning. Your study data stays on your device, and exported backups automatically strip API keys. Optional online services (YouTube, dictionary API, Microsoft Edge TTS) are clearly identified and can be disabled via Strict Local Mode.</span>
+              <span data-lang="zh">学习数据、词本、进度与 AI 缓存留在你本机，备份导出自动剔除 API Key。YouTube 播放、在线词典与 Edge 神经语音等可选联网服务清晰透明，并支持在设置中一键开启「严格本地模式」。</span>
             </p>
           </div>
         </div>
@@ -1233,8 +1233,8 @@
                 <td><code>Settings → AI Model</code></td>
                 <td>0 GB local</td>
                 <td>
-                  <span data-lang="en">Connect DeepSeek, OpenAI, Gemini, or OpenRouter with your own API key stored strictly in localStorage.</span>
-                  <span data-lang="zh">轻薄本零内存占用，支持直连 DeepSeek / OpenAI / Gemini / OpenRouter，密钥仅存本地。</span>
+                  <span data-lang="en">Connect DeepSeek, OpenAI, Gemini, or OpenRouter with your own API key stored locally and excluded from JSON backups.</span>
+                  <span data-lang="zh">轻薄本零内存占用，支持直连 DeepSeek / OpenAI / Gemini / OpenRouter，密钥仅存本地且导出备份时自动脱敏剔除。</span>
                 </td>
               </tr>
             </tbody>
@@ -1252,35 +1252,35 @@
             <span data-lang="zh">快速上手</span>
           </span>
           <h2>
-            <span data-lang="en">Up and Running in Under 60 Seconds</span>
-            <span data-lang="zh">三行命令，60 秒启动你的本地精听工作台</span>
+            <span data-lang="en">Instant Workspace Launch, Optional Local Tooling</span>
+            <span data-lang="zh">分钟级启动前端工作台，按需扩展本机 AI 与导入工具</span>
           </h2>
         </div>
 
         <div class="grid-2" style="margin-bottom: 28px;">
           <div class="terminal">
             <div class="terminal-head">
-              <span>1. Install &amp; Launch Studio (Bun)</span>
+              <span>1. Launch Workspace + Built-in Demo (Bun Only)</span>
               <button class="copy-btn" type="button" data-copy-target="qsCode1">Copy</button>
             </div>
-            <pre id="qsCode1"><span class="cmt"># Clone and install with Bun</span>
+            <pre id="qsCode1"><span class="cmt"># Clone and install with Bun (works immediately with built-in MIT Demo)</span>
 <span class="cmd">git clone</span> https://github.com/martinx/echolab.git
 <span class="cmd">cd</span> echolab &amp;&amp; <span class="cmd">bun install</span>
 
-<span class="cmt"># Start local studio at http://localhost:5175</span>
+<span class="cmt"># Start local studio at http://127.0.0.1:5175 (check Settings → Health)</span>
 <span class="cmd">bun run dev</span></pre>
           </div>
 
           <div class="terminal">
             <div class="terminal-head">
-              <span>2. Optional: Enable Local AI + Auto-Import</span>
+              <span>2. Optional Add-ons (macOS / Linux / Windows WSL)</span>
               <button class="copy-btn" type="button" data-copy-target="qsCode2">Copy</button>
             </div>
-            <pre id="qsCode2"><span class="cmt"># Pull a local model via Ollama (free &amp; private)</span>
+            <pre id="qsCode2"><span class="cmt"># Optional: Local AI model via Ollama (free &amp; local)</span>
 <span class="cmd">ollama pull</span> qwen3.5:9b
 
-<span class="cmt"># Optional: install yt-dlp for 1-click YouTube subtitle fetch</span>
-<span class="cmd">brew install</span> yt-dlp</pre>
+<span class="cmt"># Optional: YouTube subtitle auto-import &amp; Neural TTS (or use uvx / manual .vtt paste)</span>
+<span class="cmd">brew install</span> yt-dlp   <span class="cmt"># Linux/WSL: pip install yt-dlp edge-tts</span></pre>
           </div>
         </div>
 

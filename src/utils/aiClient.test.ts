@@ -35,12 +35,37 @@ Hope this helps!`
     expect(extractJsonObject('just plain text without braces')).toBeNull()
   })
 
-  it('builds case-insensitive normalized cache keys separated by language mode', () => {
-    expect(makeTermCacheKey('Ghu6Od2nCuA', 's0010', ' Set Up ', 'bilingual')).toBe(
-      'Ghu6Od2nCuA::s0010::bilingual::set up'
+  it('isolates cache keys by model, provider, language mode, and source text content (P1-06)', () => {
+    const baseCtx = {
+      aiProvider: 'ollama',
+      aiBaseUrl: 'http://127.0.0.1:11434/v1',
+      aiModel: 'qwen3.5:9b',
+      aiLanguageMode: 'bilingual' as const,
+    }
+    const kQwen = makeTermCacheKey('Ghu6Od2nCuA', 's0010', ' Set Up ', baseCtx, 'We set up the harness.')
+    const kGemma = makeTermCacheKey(
+      'Ghu6Od2nCuA',
+      's0010',
+      ' Set Up ',
+      { ...baseCtx, aiModel: 'gemma3:12b' },
+      'We set up the harness.'
     )
-    expect(makeTermCacheKey('Ghu6Od2nCuA', 's0010', ' Set Up ', 'english')).toBe(
-      'Ghu6Od2nCuA::s0010::english::set up'
+    const kEng = makeTermCacheKey(
+      'Ghu6Od2nCuA',
+      's0010',
+      ' Set Up ',
+      { ...baseCtx, aiLanguageMode: 'english' },
+      'We set up the harness.'
     )
+    const kRevised = makeTermCacheKey(
+      'Ghu6Od2nCuA',
+      's0010',
+      ' Set Up ',
+      baseCtx,
+      'We set up a different database.'
+    )
+    expect(kQwen).not.toBe(kGemma)
+    expect(kQwen).not.toBe(kEng)
+    expect(kQwen).not.toBe(kRevised)
   })
 })

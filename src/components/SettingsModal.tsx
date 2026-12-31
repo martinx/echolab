@@ -1,5 +1,22 @@
 import { useEffect, useState } from 'react'
-import { Bot, Database, Download, Loader2, Plus, RefreshCw, RotateCcw, Settings, Trash2, Upload, Volume2, X } from 'lucide-react'
+import {
+  Activity,
+  Bot,
+  CheckCircle2,
+  Circle,
+  Database,
+  Download,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  Volume2,
+  X,
+} from 'lucide-react'
 import type { AppSettings, CustomWordGroup, WordbookEntry } from '../types'
 import { fetchAvailableAiModels, type AiModelInfo } from '../utils/aiClient'
 import {
@@ -8,7 +25,13 @@ import {
   triggerReindexDatasets,
   type LexiconStatusPayload,
 } from '../utils/lexicon'
-import { DEFAULT_SETTINGS, GROUP_COLORS } from '../utils/storage'
+import {
+  DEFAULT_SETTINGS,
+  estimateStorageUsageKB,
+  GROUP_COLORS,
+  sanitizeSettingsForBackup,
+  validateBackupPayload,
+} from '../utils/storage'
 import { YOUTUBE_SPEED_OPTIONS } from '../utils/playbackRate'
 import { EDGE_NEURAL_VOICES, playNaturalSpeech, TTS_RATE_OPTIONS } from '../utils/ttsPlayer'
 
@@ -24,12 +47,25 @@ interface Props {
   onRenameGroup: (id: string, label: string) => void
   onDeleteGroup: (id: string) => void
   onRestoreBackup: (payload: {
-    settings?: AppSettings
+    settings?: Partial<AppSettings>
     wordGroups?: CustomWordGroup[]
     wordbook?: WordbookEntry[]
     completedSlices?: Record<string, boolean>
   }) => void
   onLexiconReindexed?: () => void
+}
+
+interface HealthCheckData {
+  ok: boolean
+  platform: string
+  capabilities: {
+    coreWorkspace: boolean
+    python: boolean
+    youtubeImporter: boolean
+    neuralTts: boolean
+    ollama: boolean
+    ollamaModels: string[]
+  }
 }
 
 type SettingsTab = 'playback' | 'ai' | 'groups' | 'import' | 'backup'
@@ -51,7 +87,7 @@ export function SettingsModal({
   const [tab, setTab] = useState<SettingsTab>('playback')
   const [newGroupName, setNewGroupName] = useState('')
   const [newGroupColor, setNewGroupColor] = useState(GROUP_COLORS[4])
-  const [backupMsg, setBackupMsg] = useState<string | null>(null)
+  const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [aiModels, setAiModels] = useState<AiModelInfo[]>([])
   const [aiCheckBusy, setAiCheckBusy] = useState(false)
   const [aiCheckMsg, setAiCheckMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -59,8 +95,24 @@ export function SettingsModal({
   const [reindexBusy, setReindexBusy] = useState(false)
   const [lexiconMsg, setLexiconMsg] = useState<string | null>(null)
   const [ttsSampleBusy, setTtsSampleBusy] = useState(false)
+  const [health, setHealth] = useState<HealthCheckData | null>(null)
+  const [healthLoading, setHealthLoading] = useState(false)
+
+  function refreshHealth() {
+    setHealthLoading(true)
+    fetch('/api/health')
+      .then((r) => (r.ok ? (r.json() as Promise<HealthCheckData>) : null))
+      .then((data) => {
+        if (data?.ok && data.capabilities) setHealth(data)
+      })
+      .catch(() => {})
+      .finally(() => setHealthLoading(false))
+  }
 
   useEffect(() => {
+    if (open) {
+      refreshHealth()
+    }
     if (open && tab === 'ai') {
       fetchLexiconStatus().then(setLexiconState)
     }
@@ -142,10 +194,11 @@ export function SettingsModal({
   }
 
   function handleExportAll() {
+    // P0-02: Export sanitized allowlisted settings only — NEVER export API keys, cookie paths, or proxy credentials
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: 1,
-      settings,
+      version: 2,
+      settings: sanitizeSettingsForBackup(settings),
       wordGroups,
       wordbook,
       completedSlices,
@@ -157,7 +210,10 @@ export function SettingsModal({
     a.download = `echolab-backup-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
-    setBackupMsg('已导出完整本地备份 JSON（含词本、自定义分类、进度与设置）。')
+    setBackupMsg({
+      ok: true,
+      text: '已导出脱敏学习备份 JSON（含词本、自定义分类、进度与非敏感设置；API Key、Cookie 路径与代理已自动剔除）。',
+    })
   }
 
   function handleImportBackup(e: React.ChangeEvent<HTMLInputElement>) {
@@ -167,13 +223,22 @@ export function SettingsModal({
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || '{}'))
-        onRestoreBackup(parsed)
-        setBackupMsg('已成功恢复备份数据！')
+        const validated = validateBackupPayload(parsed)
+        if (!validated.ok || !validated.data) {
+          setBackupMsg({ ok: false, text: validated.error || '备份文件校验未通过。' })
+          return
+        }
+        onRestoreBackup(validated.data)
+        setBackupMsg({
+          ok: true,
+          text: '已通过 Schema 校验并恢复备份！本地凭据（API Key / Cookie 路径）已保留或可按需重新配置。',
+        })
       } catch {
-        setBackupMsg('备份文件格式无效，请选择 EchoLab 导出的 JSON 文件。')
+        setBackupMsg({ ok: false, text: '备份文件不是合法的 JSON，请选择 EchoLab 导出的备份文件。' })
       }
     }
     reader.readAsText(file)
+    e.target.value = ''
   }
 
   return (
@@ -350,13 +415,66 @@ export function SettingsModal({
               <div className="setting-row">
                 <div>
                   <div className="setting-name">自动联网查询音标与英英释义</div>
-                  <div className="setting-desc">点词或划词时自动拉取 IPA 音标和标准读音</div>
+                  <div className="setting-desc">
+                    点词或划词时自动调用 dictionaryapi.dev 拉取 IPA 音标（开启严格本地模式时自动关闭）
+                  </div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={settings.autoDictionaryLookup}
+                  disabled={settings.strictLocalMode}
+                  checked={settings.autoDictionaryLookup && !settings.strictLocalMode}
                   onChange={(e) => update('autoDictionaryLookup', e.target.checked)}
                 />
+              </div>
+
+              {/* P0-04: Strict Local Privacy Mode + Explicit Data Flow Disclosure */}
+              <div className="lexicon-panel">
+                <div className="lexicon-panel-head">
+                  <strong>
+                    <ShieldCheck size={13} className="inline-icon" /> 严格本地模式与数据流说明
+                  </strong>
+                  <label className="strict-toggle-label">
+                    <input
+                      type="checkbox"
+                      checked={settings.strictLocalMode}
+                      onChange={(e) => update('strictLocalMode', e.target.checked)}
+                    />
+                    <span>{settings.strictLocalMode ? '已开启严格本地模式' : '开启严格本地模式'}</span>
+                  </label>
+                </div>
+                <div className="muted-sm">
+                  开启后将集中禁用在线词典查询与 Microsoft Edge 在线神经语音（TTS 自动切回浏览器本地或你自建的本机 Kokoro）；播放非 Demo 的 YouTube 视频本身仍需访问 YouTube。
+                </div>
+                <table className="privacy-table">
+                  <thead>
+                    <tr>
+                      <th>功能模块</th>
+                      <th>数据处理位置</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>词本、切分进度、设置</td>
+                      <td>100% 本地浏览器（备份自动脱敏密钥）</td>
+                    </tr>
+                    <tr>
+                      <td>Ollama / 本机 Kokoro</td>
+                      <td>你本机或自建模型服务器</td>
+                    </tr>
+                    <tr>
+                      <td>Edge Neural 语音（可选）</td>
+                      <td>Microsoft Edge 在线语音合成服务</td>
+                    </tr>
+                    <tr>
+                      <td>在线词典（可选）</td>
+                      <td>第三方词典 API (dictionaryapi.dev)</td>
+                    </tr>
+                    <tr>
+                      <td>YouTube 播放器</td>
+                      <td>YouTube 官方 IFrame（内置 Demo 无需网络）</td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
 
               <div className="lexicon-panel">
@@ -841,15 +959,91 @@ export function SettingsModal({
 
           {tab === 'backup' && (
             <div className="settings-stack">
+              {/* P1-11: Local Environment Health Check */}
+              <div className="lexicon-panel">
+                <div className="lexicon-panel-head">
+                  <strong>
+                    <Activity size={13} className="inline-icon" /> 本地环境诊断 · Environment Health
+                  </strong>
+                  <button
+                    type="button"
+                    className="tiny-action-btn"
+                    disabled={healthLoading}
+                    onClick={refreshHealth}
+                  >
+                    {healthLoading ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
+                    重新检测
+                  </button>
+                </div>
+                {health?.capabilities ? (
+                  <div className="health-grid">
+                    {[
+                      {
+                        ok: health.capabilities.coreWorkspace,
+                        label: '核心精听工作台 + 浏览器语音',
+                        detail: '内置 MIT Demo 无需任何外部依赖即可使用',
+                      },
+                      {
+                        ok: health.capabilities.python,
+                        label: 'Python 3 运行环境',
+                        detail: health.capabilities.python
+                          ? '已就绪（支持自动导入与词库重扫）'
+                          : '未检测到 python3（仍可手动粘贴字幕）',
+                      },
+                      {
+                        ok: health.capabilities.youtubeImporter,
+                        label: 'YouTube 字幕抓取 (yt-dlp / uvx)',
+                        detail: health.capabilities.youtubeImporter
+                          ? '已就绪'
+                          : '未安装（macOS: brew install yt-dlp / Linux: pip install yt-dlp）',
+                      },
+                      {
+                        ok: health.capabilities.neuralTts,
+                        label: '神经拟真语音 (edge-tts / uvx)',
+                        detail: health.capabilities.neuralTts
+                          ? '已就绪（使用 Microsoft Edge 在线合成）'
+                          : '未安装（自动回退浏览器语音或本机 Kokoro）',
+                      },
+                      {
+                        ok: health.capabilities.ollama,
+                        label: '本机 Ollama 模型服务',
+                        detail: health.capabilities.ollama
+                          ? `在线 · ${health.capabilities.ollamaModels.slice(0, 3).join('、') || '已连接'}`
+                          : '未启动（可选：运行 ollama serve 或使用云端 API）',
+                      },
+                    ].map((c) => (
+                      <div key={c.label} className={`health-item ${c.ok ? 'ok' : 'opt'}`}>
+                        <div className="health-item-top">
+                          {c.ok ? (
+                            <CheckCircle2 size={14} className="icon-done" />
+                          ) : (
+                            <Circle size={13} className="icon-todo" />
+                          )}
+                          <strong>{c.label}</strong>
+                        </div>
+                        <div className="muted-sm" style={{ margin: 0 }}>
+                          {c.detail}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="muted-sm">
+                    当前以静态模式运行或未连接本地诊断接口；核心工作台、内置 Demo 与浏览器语音依然可用。
+                  </div>
+                )}
+              </div>
+
               <p className="muted">
                 当前本地共保存 <strong>{wordbook.length}</strong> 条词本记录、
                 <strong>{wordGroups.length}</strong> 个分类、
-                <strong>{Object.values(completedSlices).filter(Boolean).length}</strong> 个已完成切片。
+                <strong>{Object.values(completedSlices).filter(Boolean).length}</strong> 个已完成切片，
+                localStorage 占用约 <strong>{estimateStorageUsageKB()} KB</strong>。
               </p>
 
               <div className="rec-actions-grid">
                 <button className="btn btn-primary btn-grid" onClick={handleExportAll}>
-                  <Download size={14} /> 导出完整备份 JSON
+                  <Download size={14} /> 导出脱敏备份 JSON
                 </button>
                 <label className="btn btn-ghost btn-grid">
                   <Upload size={14} /> 从备份 JSON 恢复
@@ -861,13 +1055,15 @@ export function SettingsModal({
                 className="btn btn-ghost"
                 onClick={() => {
                   onChangeSettings(DEFAULT_SETTINGS)
-                  setBackupMsg('已恢复默认系统设置（词本与进度保留）。')
+                  setBackupMsg({ ok: true, text: '已恢复默认系统设置（词本与进度保留）。' })
                 }}
               >
                 <RotateCcw size={14} /> 恢复默认设置
               </button>
 
-              {backupMsg && <div className="toast-ok">{backupMsg}</div>}
+              {backupMsg && (
+                <div className={backupMsg.ok ? 'toast-ok' : 'error-banner'}>{backupMsg.text}</div>
+              )}
             </div>
           )}
         </div>

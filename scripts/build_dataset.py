@@ -257,6 +257,9 @@ def parse_lex_html(raw_path: str, video_id: str, title: str, speakers: str, acce
     return dataset
 
 
+from catalog_store import upsert_video_and_dataset  # noqa: E402
+
+
 def main():
     studio_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
     out_dir = os.path.join(studio_dir, "public", "data")
@@ -286,30 +289,20 @@ def main():
         accent="US Tech",
     )
 
-    out_video = os.path.join(out_dir, f"{ds['id']}.json")
-    with open(out_video, "w", encoding="utf-8") as f:
-        json.dump(ds, f, ensure_ascii=False, indent=2)
-
-    catalog = {
-        "videos": [
-            {
-                "id": ds["id"],
-                "youtubeId": ds["youtubeId"],
-                "title": ds["title"],
-                "speakers": ds["speakers"],
-                "accent": ds["accent"],
-                "durationTs": ds["durationTs"],
-                "sliceCount": ds["sliceCount"],
-                "segmentCount": ds["segmentCount"],
-                "expressionCount": ds["expressionCount"],
-                "tags": ["AI Agents", "Platform Engineering", "Distributed Systems", "US English"],
-                "recommendedStartSlice": 2,
-            }
-        ]
+    meta = {
+        "id": ds["id"],
+        "youtubeId": ds["youtubeId"],
+        "title": ds["title"],
+        "speakers": ds["speakers"],
+        "accent": ds["accent"],
+        "durationTs": ds["durationTs"],
+        "sliceCount": ds["sliceCount"],
+        "segmentCount": ds["segmentCount"],
+        "expressionCount": ds["expressionCount"],
+        "tags": ["Podcast & Talk"],
+        "recommendedStartSlice": 0,
     }
-    out_cat = os.path.join(out_dir, "videos.json")
-    with open(out_cat, "w", encoding="utf-8") as f:
-        json.dump(catalog, f, ensure_ascii=False, indent=2)
+    upsert_video_and_dataset(out_dir, meta, ds)
 
     print(
         f"Built dataset {ds['id']}: {ds['sliceCount']} slices, "
