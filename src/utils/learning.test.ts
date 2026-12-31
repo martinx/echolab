@@ -1,0 +1,90 @@
+import { describe, expect, test } from 'bun:test'
+import { extractYouTubeId } from './dictionary'
+import { applySrsRating, normalizeWordbookEntry } from './storage'
+import {
+  buildCustomDataset,
+  buildSlicesFromSegments,
+  formatSliceDurationLabel,
+  parseTranscriptText,
+} from './transcriptParser'
+
+describe('extractYouTubeId', () => {
+  test('parses standard watch URLs, short URLs, and raw IDs', () => {
+    expect(extractYouTubeId('https://www.youtube.com/watch?v=Ghu6Od2nCuA&t=198')).toBe('Ghu6Od2nCuA')
+    expect(extractYouTubeId('https://youtu.be/Ghu6Od2nCuA?t=10')).toBe('Ghu6Od2nCuA')
+    expect(extractYouTubeId('Ghu6Od2nCuA')).toBe('Ghu6Od2nCuA')
+    expect(extractYouTubeId('not-a-valid-url')).toBeNull()
+  })
+})
+
+describe('parseTranscriptText & buildCustomDataset', () => {
+  test('parses WebVTT cues and matches engineering idioms automatically', () => {
+    const vtt = `WEBVTT
+
+00:00:01.000 --> 00:00:05.000
+Let us figure out the main choke point under the hood.
+
+00:00:06.000 --> 00:00:11.000
+If the cache misses, we fall back to the primary database.`
+
+    const cues = parseTranscriptText(vtt, 'Engineer')
+    expect(cues.length).toBe(2)
+    const { meta, dataset } = buildCustomDataset({
+      youtubeId: 'AbCdEfGhIjK',
+      title: 'Test System Design',
+      speakers: 'Engineer',
+      accent: 'Indian Tech (IN)',
+      tags: ['System Design'],
+      rawTranscript: vtt,
+    })
+    expect(meta.segmentCount).toBe(2)
+    expect(dataset.expressions.map((e) => e.term)).toContain('choke point')
+    expect(dataset.expressions.map((e) => e.term)).toContain('under the hood')
+  })
+
+  test('parses [MM:SS] timestamp lines', () => {
+    const raw = `[00:05] First sentence here.\n[00:12] Second sentence here.`
+    const cues = parseTranscriptText(raw)
+    expect(cues.length).toBe(2)
+    expect(cues[0].start).toBe(5)
+    expect(cues[0].end).toBe(12)
+  })
+
+  test('buildSlicesFromSegments dynamically re-slices according to configured minutes', () => {
+    const segments = Array.from({ length: 30 }, (_, i) => ({
+      id: `s${i}`,
+      chapter: 'Intro',
+      speaker: 'Host',
+      start: i * 10,
+      end: (i + 1) * 10,
+      ts: `00:${String(i * 10).padStart(2, '0')}`,
+      text: `Sentence number ${i}`,
+      expressions: [],
+    }))
+    const oneMin = buildSlicesFromSegments(segments, 60)
+    const twoMin = buildSlicesFromSegments(segments, 120)
+    const fiveMin = buildSlicesFromSegments(segments, 300)
+    expect(oneMin.length).toBeGreaterThan(twoMin.length)
+    expect(twoMin.length).toBeGreaterThan(fiveMin.length)
+    expect(fiveMin.length).toBe(1)
+    expect(formatSliceDurationLabel(60)).toBe('1分钟')
+    expect(formatSliceDurationLabel(90)).toBe('1.5分钟')
+    expect(formatSliceDurationLabel(300)).toBe('5分钟')
+  })
+})
+
+describe('applySrsRating', () => {
+  test('advances intervals for good/mastered and resets on again', () => {
+    const base = normalizeWordbookEntry({ term: 'choke point', group: 'idioms' })
+    const now = 1_700_000_000_000
+    const good1 = applySrsRating(base, 'good', now)
+    expect(good1.intervalDays).toBe(3)
+    const good2 = applySrsRating(good1, 'good', now)
+    expect(good2.intervalDays).toBeGreaterThan(3)
+    const mastered = applySrsRating(good2, 'mastered', now)
+    expect(mastered.group).toBe('mastered')
+    const again = applySrsRating(mastered, 'again', now)
+    expect(again.intervalDays).toBe(0)
+    expect(again.group).toBe('listening_traps')
+  })
+})

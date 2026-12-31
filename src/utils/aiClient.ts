@@ -1,0 +1,449 @@
+import type {
+  AiDiscoveredExpression,
+  AiRetellFeedback,
+  AiTermAnalysis,
+  AppSettings,
+  ExpressionCategory,
+} from '../types'
+
+const AI_TERM_CACHE_KEY = 'echolab_ai_term_cache_v1'
+const AI_SLICE_CACHE_KEY = 'echolab_ai_slice_cache_v1'
+
+export interface AiModelInfo {
+  id: string
+  isEmbedding: boolean
+}
+
+/**
+ * Extracts a JSON object from LLM text output robustly (handles markdown code fences,
+ * preamble/postscript text, and trailing commas common in local 7B models).
+ */
+export function extractJsonObject<T>(rawText: string): T | null {
+  if (!rawText || typeof rawText !== 'string') return null
+  // Defensively strip any <think>...</think> reasoning blocks emitted by thinking models
+  const trimmed = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+
+  const candidates: string[] = [trimmed]
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fenceMatch && fenceMatch[1]) {
+    candidates.unshift(fenceMatch[1].trim())
+  }
+
+  const firstBrace = trimmed.indexOf('{')
+  const lastBrace = trimmed.lastIndexOf('}')
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1))
+  }
+
+  for (const cand of candidates) {
+    try {
+      return JSON.parse(cand) as T
+    } catch {
+      // Try removing trailing commas before } or ]
+      try {
+        const cleaned = cand.replace(/,\s*([}\]])/g, '$1')
+        return JSON.parse(cleaned) as T
+      } catch {
+        // try next candidate
+      }
+    }
+  }
+  return null
+}
+
+function loadJsonMap<T>(key: string): Record<string, T> {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, T>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveJsonMap<T>(key: string, map: Record<string, T>, maxEntries = 180): void {
+  try {
+    const keys = Object.keys(map)
+    if (keys.length > maxEntries) {
+      const trimmed: Record<string, T> = {}
+      keys.slice(-maxEntries).forEach((k) => {
+        trimmed[k] = map[k]
+      })
+      localStorage.setItem(key, JSON.stringify(trimmed))
+      return
+    }
+    localStorage.setItem(key, JSON.stringify(map))
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function makeTermCacheKey(
+  videoId: string,
+  segId: string,
+  term: string,
+  langMode: 'bilingual' | 'english' = 'bilingual'
+): string {
+  return `${videoId}::${segId || 'global'}::${langMode}::${term.trim().toLowerCase()}`
+}
+
+export function getCachedTermAnalysis(
+  videoId: string,
+  segId: string,
+  term: string,
+  langMode: 'bilingual' | 'english' = 'bilingual'
+): AiTermAnalysis | null {
+  const map = loadJsonMap<AiTermAnalysis>(AI_TERM_CACHE_KEY)
+  return map[makeTermCacheKey(videoId, segId, term, langMode)] ?? null
+}
+
+export function saveCachedTermAnalysis(
+  videoId: string,
+  segId: string,
+  term: string,
+  analysis: AiTermAnalysis,
+  langMode: 'bilingual' | 'english' = 'bilingual'
+): void {
+  const map = loadJsonMap<AiTermAnalysis>(AI_TERM_CACHE_KEY)
+  map[makeTermCacheKey(videoId, segId, term, langMode)] = analysis
+  saveJsonMap(AI_TERM_CACHE_KEY, map)
+}
+
+export function getCachedSliceIdioms(
+  videoId: string,
+  sliceId: string
+): AiDiscoveredExpression[] | null {
+  const map = loadJsonMap<AiDiscoveredExpression[]>(AI_SLICE_CACHE_KEY)
+  return map[`${videoId}::${sliceId}`] ?? null
+}
+
+export function saveCachedSliceIdioms(
+  videoId: string,
+  sliceId: string,
+  items: AiDiscoveredExpression[]
+): void {
+  const map = loadJsonMap<AiDiscoveredExpression[]>(AI_SLICE_CACHE_KEY)
+  map[`${videoId}::${sliceId}`] = items
+  saveJsonMap(AI_SLICE_CACHE_KEY, map, 120)
+}
+
+export async function fetchAvailableAiModels(params: {
+  baseUrl: string
+  apiKey?: string
+}): Promise<{ ok: boolean; models?: AiModelInfo[]; error?: string }> {
+  try {
+    const res = await fetch('/api/ai/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl: params.baseUrl,
+        apiKey: params.apiKey || '',
+      }),
+    })
+    const data = (await res.json()) as { ok?: boolean; models?: AiModelInfo[]; error?: string }
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` }
+    }
+    return { ok: true, models: data.models || [] }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function callLocalAiChat(
+  settings: AppSettings,
+  messages: Array<{ role: 'system' | 'user'; content: string }>,
+  opts: { temperature?: number; jsonMode?: boolean } = {}
+): Promise<{ content: string; model: string }> {
+  const res = await fetch('/api/ai/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: settings.aiBaseUrl,
+      apiKey: settings.aiApiKey,
+      model: settings.aiModel,
+      messages,
+      temperature: opts.temperature ?? 0.25,
+      jsonMode: opts.jsonMode ?? true,
+    }),
+  })
+  const data = (await res.json()) as {
+    ok?: boolean
+    content?: string
+    model?: string
+    error?: string
+  }
+  if (!res.ok || !data.ok || !data.content) {
+    throw new Error(data.error || `AI 请求失败 (HTTP ${res.status})`)
+  }
+  return { content: data.content, model: data.model || settings.aiModel }
+}
+
+function normalizeCategory(raw: unknown): ExpressionCategory {
+  const s = String(raw || '').toLowerCase()
+  if (s === 'idiom' || s === 'phrasal' || s === 'tech' || s === 'slang') return s
+  return 'idiom'
+}
+
+/**
+ * Context-aware semantic deep-dive for a word/phrase inside its real video sentence.
+ */
+export async function analyzeTermWithAi(params: {
+  settings: AppSettings
+  videoTitle: string
+  term: string
+  sentence: string
+  surroundingContext?: string
+}): Promise<AiTermAnalysis> {
+  const englishOnly = params.settings.aiLanguageMode === 'english'
+
+  const systemPrompt = englishOnly
+    ? [
+        'You are a native American senior software engineering communication coach.',
+        'Explain English words and idioms in crystal-clear, simple everyday English ONLY (no Chinese) so the learner thinks directly in English without mental translation.',
+        'Always reply with ONLY a valid JSON object matching the requested schema. No extra text outside JSON.',
+      ].join(' ')
+    : [
+        'You are a bilingual (Chinese + English) senior software engineering communication coach.',
+        'Explain English words and idioms inside real technical podcast transcripts so Chinese engineers think directly in English imagery instead of rigid dictionary translation.',
+        'Always reply with ONLY a valid JSON object matching the requested schema. No extra text outside JSON.',
+      ].join(' ')
+
+  const userPrompt = englishOnly
+    ? `Target term: "${params.term}"
+Video: ${params.videoTitle}
+Current sentence: "${params.sentence}"
+${params.surroundingContext ? `Nearby context: "${params.surroundingContext}"` : ''}
+
+Return a JSON object with EXACTLY these keys (ALL explanations in simple, vivid English — NO Chinese):
+{
+  "contextMeaningZh": "Plain, natural English paraphrase of what this term means in THIS sentence (10-22 words)",
+  "coreMetaphorBridge": "The physical/literal picture behind the word and how it extends to this tech/spoken context (25-50 words in simple English)",
+  "nuanceAndUsage": "Why a native engineer picks this exact phrase here (tone, formality, nuance; 20-40 words in simple English)",
+  "sentenceIdioms": [
+    {
+      "phrase": "Another useful idiom/phrasal verb/connected-speech spot in this sentence (max 3)",
+      "meaningZh": "Short plain-English meaning",
+      "tip": "Quick listening or speaking tip in English"
+    }
+  ],
+  "nativeAlternatives": [
+    {
+      "en": "Natural senior-engineer sentence using this term or a close native equivalent",
+      "zh": "Short plain-English gloss of when to say it"
+    }
+  ]
+}
+Provide 2 items in nativeAlternatives and 1-3 items in sentenceIdioms.`
+    : `Target term: "${params.term}"
+Video: ${params.videoTitle}
+Current sentence: "${params.sentence}"
+${params.surroundingContext ? `Nearby context: "${params.surroundingContext}"` : ''}
+
+Return a JSON object with EXACTLY these keys:
+{
+  "contextMeaningZh": "该词在这句话里最地道的中文意译（简洁精准，15-35字）",
+  "coreMetaphorBridge": "本义到当前工程/口语语境的画面联想桥梁（帮学习者直接用英文画面理解，不要死背，40-80字中文）",
+  "nuanceAndUsage": "母语者为什么这里用这个词，以及它的口语/技术语气色彩（30-60字中文）",
+  "sentenceIdioms": [
+    {
+      "phrase": "这句原话里另一个值得注意的短语/口语表达/连读点（最多3个）",
+      "meaningZh": "简短中文解释",
+      "tip": "听辨或口语使用小提示"
+    }
+  ],
+  "nativeAlternatives": [
+    {
+      "en": "同技术讨论场景下可直接脱口而出的地道英文例句（使用该词或同义地道表达）",
+      "zh": "自然中文意思"
+    }
+  ]
+}
+Provide 2 items in nativeAlternatives and 1-3 items in sentenceIdioms.`
+
+  const { content, model } = await callLocalAiChat(
+    params.settings,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    { temperature: 0.25, jsonMode: true }
+  )
+
+  const parsed = extractJsonObject<Partial<AiTermAnalysis>>(content)
+  if (!parsed || !parsed.contextMeaningZh) {
+    throw new Error('本地模型返回格式未能解析，请点击重新生成再试一次。')
+  }
+
+  return {
+    term: params.term,
+    contextMeaningZh: String(parsed.contextMeaningZh || '').trim(),
+    coreMetaphorBridge: String(parsed.coreMetaphorBridge || '').trim(),
+    nuanceAndUsage: String(parsed.nuanceAndUsage || '').trim(),
+    sentenceIdioms: Array.isArray(parsed.sentenceIdioms)
+      ? parsed.sentenceIdioms
+          .filter((x) => x && x.phrase)
+          .slice(0, 4)
+          .map((x) => ({
+            phrase: String(x.phrase).trim(),
+            meaningZh: String(x.meaningZh || '').trim(),
+            tip: String(x.tip || '').trim(),
+          }))
+      : [],
+    nativeAlternatives: Array.isArray(parsed.nativeAlternatives)
+      ? parsed.nativeAlternatives
+          .filter((x) => x && x.en)
+          .slice(0, 3)
+          .map((x) => ({
+            en: String(x.en).trim(),
+            zh: String(x.zh || '').trim(),
+          }))
+      : [],
+    generatedAt: Date.now(),
+    model,
+  }
+}
+
+/**
+ * Evaluates a learner's free-form spoken retell and produces a native senior-engineer rewrite.
+ */
+export async function evaluateRetellWithAi(params: {
+  settings: AppSettings
+  referenceText: string
+  spokenText: string
+}): Promise<AiRetellFeedback> {
+  const englishOnly = params.settings.aiLanguageMode === 'english'
+  const langInstruction = englishOnly
+    ? 'Write ALL feedback, strengths, reasons, and keyTakeaway in clear, simple English (no Chinese).'
+    : 'Write strengths, reasons, and keyTakeaway in concise Chinese, and keep nativeRewrite and better phrases in natural English.'
+
+  const systemPrompt = [
+    'You are an encouraging, sharp English speaking coach for senior software engineers.',
+    'Compare the learner spoken English retell against the original technical discussion, diagnose unnatural phrasing or grammar slips, and provide a crisp natural native rewrite they can shadow.',
+    langInstruction,
+    'Reply ONLY with a valid JSON object.',
+  ].join(' ')
+
+  const userPrompt = `Original context snippet:
+"${params.referenceText.slice(0, 1200)}"
+
+Learner spoken retell:
+"${params.spokenText}"
+
+Return ONLY a JSON object with these keys:
+{
+  "score": 0-100 integer reflecting clarity and naturalness,
+  "strengths": ["1-2 short bullet points on what sounded clear or accurate"],
+  "chinglishFixes": [
+    {
+      "original": "phrase from learner speech that sounded stiff or unclear",
+      "better": "more natural native English phrase",
+      "reason": "short explanation"
+    }
+  ],
+  "nativeRewrite": "A concise, natural 2-3 sentence native English rewrite keeping the learner's meaning so they can shadow it",
+  "keyTakeaway": "One actionable speaking tip for next attempt"
+}`
+
+  const { content, model } = await callLocalAiChat(
+    params.settings,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    { temperature: 0.3, jsonMode: true }
+  )
+
+  const parsed = extractJsonObject<Partial<AiRetellFeedback>>(content)
+  if (!parsed || !parsed.nativeRewrite) {
+    throw new Error('模型未能返回结构化润色建议，请重试。')
+  }
+
+  const rawScore = Number(parsed.score)
+  const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 75
+
+  return {
+    score,
+    strengths: Array.isArray(parsed.strengths) ? parsed.strengths.map(String).slice(0, 3) : [],
+    chinglishFixes: Array.isArray(parsed.chinglishFixes)
+      ? parsed.chinglishFixes
+          .filter((f) => f && (f.original || f.better))
+          .slice(0, 4)
+          .map((f) => ({
+            original: String(f.original || '').trim(),
+            better: String(f.better || '').trim(),
+            reason: String(f.reason || '').trim(),
+          }))
+      : [],
+    nativeRewrite: String(parsed.nativeRewrite).trim(),
+    keyTakeaway: String(parsed.keyTakeaway || '').trim(),
+    model,
+  }
+}
+
+/**
+ * Mines hidden native idioms, phrasal verbs, and engineering slang inside the current slice.
+ */
+export async function mineSliceIdiomsWithAi(params: {
+  settings: AppSettings
+  sliceText: string
+  existingTerms: string[]
+}): Promise<AiDiscoveredExpression[]> {
+  const systemPrompt = [
+    'You are an expert in idiomatic English and Silicon Valley software engineering speech.',
+    'Extract genuinely useful idioms, phrasal verbs, colloquial expressions, and domain metaphors from the transcript excerpt that non-native engineers often miss.',
+    'Only pick expressions that ACTUALLY appear verbatim (or near-verbatim) in the excerpt. Reply ONLY with a valid JSON object.',
+  ].join(' ')
+
+  const userPrompt = `Transcript excerpt:
+"${params.sliceText.slice(0, 2600)}"
+
+Already highlighted terms (skip these): ${params.existingTerms.join(', ') || 'none'}
+
+Return ONLY JSON:
+{
+  "expressions": [
+    {
+      "term": "exact phrase from excerpt (1-4 words)",
+      "category": "idiom" | "phrasal" | "tech" | "slang",
+      "zh": "地道中文解释（简短）",
+      "en": "concise English gloss",
+      "whyImportant": "为什么非母语者容易听糊或值得背（15-30字中文）"
+    }
+  ]
+}
+Return 4 to 6 high-value items.`
+
+  const { content } = await callLocalAiChat(
+    params.settings,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    { temperature: 0.25, jsonMode: true }
+  )
+
+  const parsed = extractJsonObject<{ expressions?: Array<Record<string, unknown>> }>(content)
+  const rawList = Array.isArray(parsed?.expressions) ? parsed!.expressions! : []
+  const existingSet = new Set(params.existingTerms.map((t) => t.toLowerCase()))
+
+  const out: AiDiscoveredExpression[] = []
+  const seen = new Set<string>()
+  for (const item of rawList) {
+    const term = String(item?.term || '').trim()
+    if (!term || term.length < 2 || term.length > 48) continue
+    const key = term.toLowerCase()
+    if (existingSet.has(key) || seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      term,
+      category: normalizeCategory(item.category),
+      zh: String(item.zh || '').trim() || '点击查看语境精讲',
+      en: String(item.en || '').trim(),
+      whyImportant: item.whyImportant ? String(item.whyImportant).trim() : undefined,
+    })
+  }
+  return out.slice(0, 8)
+}

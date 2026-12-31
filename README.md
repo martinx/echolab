@@ -1,0 +1,125 @@
+# EchoLab — Local-First Tech Listening & Shadowing Studio
+
+[English](./README.md) | [简体中文](./README.zh-CN.md)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Bun](https://img.shields.io/badge/Runtime-Bun-black.svg)](https://bun.sh)
+[![React 19](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev)
+[![Ollama Compatible](https://img.shields.io/badge/Local%20LLM-Ollama%20%2F%20OpenAI--Compat-7c3aed.svg)](https://ollama.com)
+
+**EchoLab** is a local-first web studio designed for software engineers and technical professionals to sharpen real-world English listening, idiomatic understanding, and spoken fluency directly from YouTube tech podcasts, engineering talks, and system design videos—powered by **local LLMs (Ollama)** or any **OpenAI-compatible API**.
+
+---
+
+## Key Features
+
+- **1-Input YouTube Auto-Import (`⌘K` Video Library)**
+  - Paste any YouTube URL or 11-character video ID to automatically fetch metadata, download English transcripts (`yt-dlp` / official podcast transcripts), infer accent & topic tags, slice into study segments, and index idioms & phrasal verbs.
+  - Also supports manual `.vtt` / `.srt` / `[MM:SS]` paste or file upload as a zero-dependency fallback.
+- **Configurable Live Study Slicing**
+  - Configure slice duration freely (`0.5`–`30` minutes, default `2` minutes) in Settings and re-slice the currently loaded video instantaneously without re-importing.
+- **Active Listening & Shadowing Controls**
+  - YouTube native discrete speed switching (`0.5x` / `0.75x` / `1.0x` / `1.25x` / `1.5x`), single-sentence loop (`L`), blind-listening subtitle blur mask (`M`) with per-sentence peek, and full-slice playback.
+- **Zero-Friction Click-Any-Word & 5-Tab Semantic Inspector**
+  - Click any word chip in the active sentence (or drag-select any multi-word phrase) to inspect full-video occurrences and automatically save to customizable wordbook groups.
+  - **5 Deep-Learning Tabs**:
+    1. **Contexts (`语境`)** — Every occurrence in the video with highlighted matches; click to jump straight to that exact second.
+    2. **AI Deep-Dive (`AI精讲`)** — Local Ollama / OpenAI-compatible LLM explains the word *inside its real sentence*: contextual meaning, literal-to-engineering metaphor bridge, connected-speech breakdown, and reusable native alternatives (cached locally for 0ms repeat lookup). Supports **Bilingual (CN/EN)** and **English-Only** thinking modes.
+    3. **Meanings (`释义`)** — Multi-part-of-speech English definitions & example sentences with TTS playback.
+    4. **Idioms & Collocations (`习语`)** — Related engineering/everyday idioms, real recurring transcript collocations, and clickable synonyms/antonyms.
+    5. **Pronunciation & Notes (`听辨`)** — US/UK phonetics, prefix/suffix morphology, connected speech tips (e.g., Flap-T linking), and quick links to YouGlish, Cambridge, and Etymonline.
+- **Dual-Mode Speaking Practice: A/B Shadowing + Free-Retell AI Coach**
+  - **Shadowing Mode**: Record your voice (`V`), compare Original → Your Voice back-to-back (`A/B`), and inspect word-level speech recognition diff.
+  - **Free-Retell AI Coach**: Summarize a slice in your own English and receive clarity scoring, stiff-phrasing fixes, and a **Native Engineer Rewrite** with one-click TTS playback.
+- **Auto AI Idiom Mining**
+  - Automatically discovers hidden idioms, phrasal verbs, and Silicon Valley slang inside sparse slices using your local LLM and caches them locally.
+- **Customizable Wordbook & Context-Cloze SRS Flashcards**
+  - Unlimited user-defined groups with color tags, JSON backup/restore, and spaced-repetition flashcards built directly from the video sentences where you met each term.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  YT["YouTube URL / ID or .vtt/.srt"] --> Importer["Local Vite Middleware (/api/import-youtube)"]
+  Importer --> Data["Local JSON Datasets (public/data)"]
+  Data --> UI["EchoLab React + Vite Studio (localhost:5175)"]
+  UI <--> Browser["localStorage (Wordbook, SRS, Progress, AI Cache)"]
+  UI <--> Proxy["Local AI Gateway (/api/ai/models & /api/ai/chat)"]
+  Proxy <--> Ollama["Local Ollama (qwen3.5:9b / gemma3:12b) or OpenAI-Compat API"]
+```
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- [Bun](https://bun.sh) (`>= 1.1`)
+- *(Optional, for YouTube 1-click auto-import)* Python 3 + `yt-dlp` (`brew install yt-dlp` or `pip install yt-dlp`)
+- *(Optional, for local AI coach)* [Ollama](https://ollama.com)
+
+### 1. Install & Run
+
+```bash
+git clone https://github.com/martinx/echolab.git
+cd echolab
+bun install
+bun run dev
+```
+
+Open **`http://localhost:5175`** in Chrome / Edge / Arc / Brave (recommended for Web Speech API recording).
+
+### 2. Enable Local AI Coach with Ollama (Free & Private)
+
+Pull a fast local model suited to your machine:
+
+```bash
+# Best all-rounder for bilingual (EN/CN) deep-dives (~6 GB RAM)
+ollama pull qwen3.5:9b
+
+# Best pure-English native phrasing & rewrite (~8 GB RAM)
+ollama pull gemma3:12b
+```
+
+Then open **Settings (`,`) → AI Model**, click **Detect Local Models & Test**, and choose your preferred model and language mode (**Bilingual** or **English-Only**). You can also switch to any **OpenAI-compatible cloud API** (DeepSeek, OpenAI, Gemini, OpenRouter, etc.) in the same panel.
+
+> **Note on Qwen3 / Qwen3.5 models**: EchoLab automatically routes local Ollama Qwen3/Qwen3.5 requests through Ollama's native `/api/chat` with `think: false` so structured JSON responses return in 1–3 seconds.
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `Space` | Play / Pause |
+| `R` | Replay current sentence |
+| `L` | Toggle single-sentence loop |
+| `M` | Toggle blind-listening subtitle mask |
+| `V` | Start / Stop voice recording |
+| `←` / `→` | Previous / Next sentence |
+| `⌘K` / `Ctrl+K` | Open Video Library & 1-click YouTube importer |
+| `,` | Open Global Settings |
+
+---
+
+## Privacy & Local-First Design
+
+- All wordbook entries, SRS review schedules, slice progress, AI caches, and optional API keys stay strictly inside your browser's `localStorage` and local `public/data/`.
+- Zero telemetry, zero cloud lock-in, and zero third-party copyrighted transcripts bundled in this repository.
+
+---
+
+## Development & Testing
+
+```bash
+bun test        # Run unit tests
+bun run build   # TypeScript typecheck + production Vite bundle
+```
+
+---
+
+## License
+
+Licensed under the [MIT License](./LICENSE).

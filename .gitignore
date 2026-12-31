@@ -1,0 +1,22 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.vite/
+
+# Local user-imported video transcripts (keep catalog & sample clean)
+public/data/*.json
+!public/data/videos.json
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+
+# OS & Editor metadata
+.DS_Store
+Thumbs.db
+*.log
+
+# Local secrets & environment
+.env
+.env.*
+*.cookies.txt

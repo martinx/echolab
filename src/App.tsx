@@ -1,0 +1,1611 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  BookMarked,
+  BookOpen,
+  Bot,
+  Check,
+  CheckCircle2,
+  Circle,
+  Command,
+  Download,
+  Eye,
+  EyeOff,
+  Film,
+  Filter,
+  Headphones,
+  Layers,
+  Loader2,
+  Plus,
+  Repeat,
+  RotateCcw,
+  Search,
+  Settings,
+  SkipBack,
+  SkipForward,
+  Trash2,
+  Volume2,
+} from 'lucide-react'
+import { FlashcardReviewModal } from './components/FlashcardReviewModal'
+import { InspectorPanel, type InspectedTerm } from './components/InspectorPanel'
+import { LibraryModal } from './components/LibraryModal'
+import { RecorderPanel } from './components/RecorderPanel'
+import { SettingsModal } from './components/SettingsModal'
+import { YouTubePlayer, type YouTubePlayerHandle } from './components/YouTubePlayer'
+import type {
+  AiDiscoveredExpression,
+  AppSettings,
+  CustomWordGroup,
+  DictionaryLookupResult,
+  ExpressionCategory,
+  ExpressionItem,
+  ExpressionOccurrence,
+  Segment,
+  VideoDataset,
+  VideoMeta,
+  WordbookEntry,
+} from './types'
+import {
+  getCachedSliceIdioms,
+  mineSliceIdiomsWithAi,
+  saveCachedSliceIdioms,
+} from './utils/aiClient'
+import { lookupEnglishWord } from './utils/dictionary'
+import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
+import {
+  applySrsRating,
+  deleteCustomVideo,
+  GROUP_COLORS,
+  loadCompletedSlices,
+  loadCustomVideoDataset,
+  loadCustomVideosMeta,
+  loadSettings,
+  loadWordbook,
+  loadWordGroups,
+  saveCompletedSlices,
+  saveCustomVideo,
+  saveSettings,
+  saveWordbook,
+  saveWordGroups,
+  type ReviewRating,
+} from './utils/storage'
+
+import { YOUTUBE_SPEED_OPTIONS } from './utils/playbackRate'
+
+type LeftTab = 'slices' | 'expressions' | 'wordbook'
+
+const CATEGORY_META: Record<ExpressionCategory, { label: string; cls: string }> = {
+  idiom: { label: '习语', cls: 'cat-idiom' },
+  phrasal: { label: '动词短语', cls: 'cat-phrasal' },
+  tech: { label: '工程高频', cls: 'cat-tech' },
+  slang: { label: '硅谷口语', cls: 'cat-slang' },
+}
+
+const SPEEDS = YOUTUBE_SPEED_OPTIONS
+
+function extractClickableWords(text: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const matches = text.match(/[A-Za-z][A-Za-z'-]{1,}/g) || []
+  for (const raw of matches) {
+    const cleaned = raw.replace(/^['-]+|['-]+$/g, '')
+    if (cleaned.length < 2) continue
+    const key = cleaned.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(cleaned)
+    }
+  }
+  return out
+}
+
+function renderHighlightedText(
+  seg: Segment,
+  exprMap: Map<string, ExpressionItem>,
+  onPickExpr: (expr: ExpressionItem) => void
+) {
+  if (!seg.expressions.length) return seg.text
+
+  const sorted = [...seg.expressions].sort((a, b) => b.length - a.length)
+  const escaped = sorted.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const rx = new RegExp(`\\b(${escaped.join('|')})\\b`, 'gi')
+
+  const parts: Array<{ text: string; expr?: ExpressionItem }> = []
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = rx.exec(seg.text)) !== null) {
+    if (m.index > last) parts.push({ text: seg.text.slice(last, m.index) })
+    const matched = m[0]
+    const expr = exprMap.get(matched.toLowerCase())
+    parts.push({ text: matched, expr })
+    last = m.index + matched.length
+  }
+  if (last < seg.text.length) parts.push({ text: seg.text.slice(last) })
+
+  return parts.map((p, idx) =>
+    p.expr ? (
+      <button
+        key={idx}
+        type="button"
+        className={`inline-expr ${CATEGORY_META[p.expr.category].cls}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onPickExpr(p.expr!)
+        }}
+        title={`${p.expr.zh} — 点击查看全片上下文`}
+      >
+        {p.text}
+      </button>
+    ) : (
+      <span key={idx}>{p.text}</span>
+    )
+  )
+}
+
+export function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
+  const [wordGroups, setWordGroups] = useState<CustomWordGroup[]>(() => loadWordGroups())
+
+  const [builtinVideos, setBuiltinVideos] = useState<VideoMeta[]>([])
+  const [customVideos, setCustomVideos] = useState<VideoMeta[]>(() => loadCustomVideosMeta())
+  const [activeVideoId, setActiveVideoId] = useState<string>('')
+  const [dataset, setDataset] = useState<VideoDataset | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  const [leftTab, setLeftTab] = useState<LeftTab>('slices')
+  const [activeSliceId, setActiveSliceId] = useState<string>('')
+  const [activeSegId, setActiveSegId] = useState<string>('')
+
+  const [playbackRate, setPlaybackRate] = useState<number>(() => loadSettings().defaultPlaybackRate)
+  const [loopSentence, setLoopSentence] = useState<boolean>(() => loadSettings().defaultLoopSentence)
+  const [blindMode, setBlindMode] = useState<boolean>(() => loadSettings().defaultBlindMode)
+  const [revealedSegIds, setRevealedSegIds] = useState<Record<string, boolean>>({})
+  const [isPlaying, setIsPlaying] = useState<boolean>(false)
+  const [currentTime, setCurrentTime] = useState<number>(0)
+
+  const [inspected, setInspected] = useState<InspectedTerm | null>(null)
+  const [noteInput, setNoteInput] = useState('')
+  const [savedToast, setSavedToast] = useState<string | null>(null)
+
+  const [exprFilter, setExprFilter] = useState<ExpressionCategory | 'all'>('all')
+  const [exprSearch, setExprSearch] = useState('')
+  const [sliceSearch, setSliceSearch] = useState('')
+
+  const [wordbook, setWordbook] = useState<WordbookEntry[]>(() => loadWordbook())
+  const [wbGroupFilter, setWbGroupFilter] = useState<string>('all')
+  const [saveGroup, setSaveGroup] = useState<string>(() => loadWordGroups()[0]?.id || 'idioms')
+  const [inlineNewGroup, setInlineNewGroup] = useState('')
+  const [showInlineNewGroup, setShowInlineNewGroup] = useState(false)
+
+  const [completedSlices, setCompletedSlices] = useState<Record<string, boolean>>(() =>
+    loadCompletedSlices()
+  )
+  const [aiSliceIdioms, setAiSliceIdioms] = useState<AiDiscoveredExpression[]>([])
+  const [miningSliceIdioms, setMiningSliceIdioms] = useState(false)
+  const [miningSliceErr, setMiningSliceErr] = useState<string | null>(null)
+
+  const playerRef = useRef<YouTubePlayerHandle | null>(null)
+  const rangeEndCallbackRef = useRef<(() => void) | null>(null)
+
+  const allVideos = useMemo(() => {
+    const map = new Map<string, VideoMeta>()
+    builtinVideos.forEach((v) => map.set(v.id, v))
+    customVideos.forEach((v) => map.set(v.id, v))
+    return Array.from(map.values())
+  }, [builtinVideos, customVideos])
+
+  const masteredGroupId = useMemo(
+    () => wordGroups.find((g) => g.isMastered)?.id || 'mastered',
+    [wordGroups]
+  )
+
+  const firstActiveGroupId = useMemo(
+    () => wordGroups.find((g) => !g.isMastered)?.id || wordGroups[0]?.id || 'idioms',
+    [wordGroups]
+  )
+
+  const wordbookTermSet = useMemo(() => {
+    const s = new Set<string>()
+    wordbook.forEach((w) => s.add(w.term.toLowerCase()))
+    return s
+  }, [wordbook])
+
+  // Load built-in video catalog
+  useEffect(() => {
+    fetch('/data/videos.json')
+      .then((r) => r.json())
+      .then((data: { videos?: VideoMeta[] }) => {
+        const list = Array.isArray(data.videos) ? data.videos : []
+        setBuiltinVideos(list)
+        if (list.length > 0) {
+          setActiveVideoId((prev) => prev || list[0].id)
+        } else {
+          const customs = loadCustomVideosMeta()
+          if (customs.length > 0) {
+            setActiveVideoId((prev) => prev || customs[0].id)
+          } else {
+            setLoading(false)
+          }
+        }
+      })
+      .catch(() => setLoading(false))
+  }, [])
+
+  // Load active video dataset
+  useEffect(() => {
+    if (!activeVideoId) return
+    setLoading(true)
+    const customDs = loadCustomVideoDataset(activeVideoId)
+    const loader = customDs
+      ? Promise.resolve(customDs)
+      : fetch(`/data/${activeVideoId}.json`).then((r) => r.json() as Promise<VideoDataset>)
+
+    loader
+      .then((ds) => {
+        setDataset(ds)
+        const meta = allVideos.find((v) => v.id === activeVideoId)
+        const defaultIdx = meta?.recommendedStartSlice ?? 0
+        const sl = ds.slices[defaultIdx] ?? ds.slices[0]
+        if (sl) {
+          setActiveSliceId(sl.id)
+          setActiveSegId(sl.segmentIds[0] ?? '')
+        }
+        if (ds.expressions.length > 0) {
+          const first = ds.expressions[0]
+          setInspected({
+            term: first.term,
+            category: first.category,
+            zh: first.zh,
+            en: first.en,
+            phonetic: '',
+            audioUrl: '',
+            occurrences: first.occurrences,
+            lookupLoading: settings.autoDictionaryLookup,
+            dictionary: null,
+          })
+          setNoteInput(first.zh)
+          if (settings.autoDictionaryLookup) {
+            lookupEnglishWord(first.term).then((res) => {
+              setInspected((prev) =>
+                prev && prev.term.toLowerCase() === first.term.toLowerCase()
+                  ? {
+                      ...prev,
+                      phonetic: res?.phonetic || prev.phonetic,
+                      audioUrl: res?.audioUrl || prev.audioUrl,
+                      dictionary: res,
+                      lookupLoading: false,
+                    }
+                  : prev
+              )
+            })
+          }
+        } else {
+          setInspected(null)
+        }
+        setLoading(false)
+      })
+      .catch(() => setLoading(false))
+  }, [activeVideoId])
+
+  useEffect(() => {
+    saveWordbook(wordbook)
+  }, [wordbook])
+
+  useEffect(() => {
+    saveWordGroups(wordGroups)
+  }, [wordGroups])
+
+  useEffect(() => {
+    saveSettings(settings)
+  }, [settings])
+
+  useEffect(() => {
+    saveCompletedSlices(completedSlices)
+  }, [completedSlices])
+
+  const segMap = useMemo(() => {
+    const m = new Map<string, Segment>()
+    dataset?.segments.forEach((s) => m.set(s.id, s))
+    return m
+  }, [dataset])
+
+  const exprMap = useMemo(() => {
+    const m = new Map<string, ExpressionItem>()
+    dataset?.expressions.forEach((e) => m.set(e.term.toLowerCase(), e))
+    return m
+  }, [dataset])
+
+  const effectiveSlices = useMemo(() => {
+    if (!dataset) return []
+    const targetSec = Math.max(30, Math.min(1800, Math.round(settings.targetSliceSeconds || 120)))
+    if (targetSec === 120 && dataset.slices.length > 0) {
+      return dataset.slices
+    }
+    return buildSlicesFromSegments(dataset.segments, targetSec, `slice-${targetSec}s`)
+  }, [dataset, settings.targetSliceSeconds])
+
+  const activeSlice = useMemo(() => {
+    if (!effectiveSlices.length) return null
+    const byId = effectiveSlices.find((s) => s.id === activeSliceId)
+    if (byId) return byId
+    if (activeSegId) {
+      const bySeg = effectiveSlices.find((s) => s.segmentIds.includes(activeSegId))
+      if (bySeg) return bySeg
+    }
+    return effectiveSlices[0]
+  }, [effectiveSlices, activeSliceId, activeSegId])
+
+  const sliceSegments = useMemo(() => {
+    if (!activeSlice) return []
+    return activeSlice.segmentIds.map((id) => segMap.get(id)).filter(Boolean) as Segment[]
+  }, [activeSlice, segMap])
+
+  const activeSegment = useMemo(() => segMap.get(activeSegId) ?? sliceSegments[0] ?? null, [
+    segMap,
+    activeSegId,
+    sliceSegments,
+  ])
+
+  const sliceExpressions = useMemo(() => {
+    const seen = new Set<string>()
+    const list: ExpressionItem[] = []
+    sliceSegments.forEach((s) => {
+      s.expressions.forEach((t) => {
+        const key = t.toLowerCase()
+        if (!seen.has(key)) {
+          seen.add(key)
+          const item = exprMap.get(key)
+          if (item) list.push(item)
+        }
+      })
+    })
+    return list
+  }, [sliceSegments, exprMap])
+
+  const sliceReferenceText = useMemo(
+    () => sliceSegments.map((s) => `${s.speaker}: ${s.text}`).join('\n'),
+    [sliceSegments]
+  )
+
+  const surroundingContext = useMemo(() => {
+    if (!activeSegment || !sliceSegments.length) return ''
+    const idx = sliceSegments.findIndex((s) => s.id === activeSegment.id)
+    if (idx === -1) return ''
+    return sliceSegments
+      .slice(Math.max(0, idx - 1), Math.min(sliceSegments.length, idx + 2))
+      .map((s) => s.text)
+      .join(' ')
+  }, [activeSegment, sliceSegments])
+
+  // Load cached AI-mined expressions whenever active slice changes;
+  // if slice has sparse static idioms (< 2) and auto-mine is on, silently mine & cache!
+  useEffect(() => {
+    setMiningSliceErr(null)
+    if (!dataset || !activeSlice) {
+      setAiSliceIdioms([])
+      return
+    }
+    const cached = getCachedSliceIdioms(dataset.id, activeSlice.id)
+    if (cached) {
+      setAiSliceIdioms(cached)
+      return
+    }
+    setAiSliceIdioms([])
+
+    if (
+      !settings.aiEnabled ||
+      !settings.aiAutoMineSlice ||
+      sliceExpressions.length >= 2 ||
+      sliceSegments.length === 0
+    ) {
+      return
+    }
+
+    let cancelled = false
+    setMiningSliceIdioms(true)
+    mineSliceIdiomsWithAi({
+      settings,
+      sliceText: sliceSegments.map((s) => s.text).join(' '),
+      existingTerms: sliceExpressions.map((e) => e.term),
+    })
+      .then((items) => {
+        if (cancelled) return
+        saveCachedSliceIdioms(dataset.id, activeSlice.id, items)
+        setAiSliceIdioms(items)
+      })
+      .catch(() => {
+        // Silent fallback on auto-mine; user can still click manual button to see error details
+      })
+      .finally(() => {
+        if (!cancelled) setMiningSliceIdioms(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    dataset?.id,
+    activeSlice?.id,
+    settings.aiEnabled,
+    settings.aiAutoMineSlice,
+    settings.aiBaseUrl,
+    settings.aiModel,
+    sliceExpressions.length,
+    sliceSegments.length,
+  ])
+
+  async function handleMineSliceIdioms() {
+    if (!dataset || !activeSlice || !sliceSegments.length) return
+    if (!settings.aiEnabled) {
+      setSettingsOpen(true)
+      return
+    }
+    setMiningSliceIdioms(true)
+    setMiningSliceErr(null)
+    try {
+      const items = await mineSliceIdiomsWithAi({
+        settings,
+        sliceText: sliceSegments.map((s) => s.text).join(' '),
+        existingTerms: sliceExpressions.map((e) => e.term),
+      })
+      saveCachedSliceIdioms(dataset.id, activeSlice.id, items)
+      setAiSliceIdioms(items)
+    } catch (e) {
+      setMiningSliceErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMiningSliceIdioms(false)
+    }
+  }
+
+  const dueReviewCount = useMemo(() => {
+    const now = Date.now()
+    return wordbook.filter((w) => w.group !== masteredGroupId && w.nextReviewAt <= now).length
+  }, [wordbook, masteredGroupId])
+
+  const showToast = useCallback((msg: string) => {
+    setSavedToast(msg)
+    window.setTimeout(() => setSavedToast(null), 2200)
+  }, [])
+
+  const upsertWordbookItem = useCallback(
+    (item: {
+      term: string
+      group: string
+      zh: string
+      en: string
+      phonetic?: string
+      audioUrl?: string
+      occurrences: ExpressionOccurrence[]
+    }) => {
+      if (!dataset) return
+      const now = Date.now()
+      const key = item.term.toLowerCase()
+      const contexts = item.occurrences.slice(0, 6).map((o) => ({
+        videoId: dataset.id,
+        segId: o.segId,
+        ts: o.ts,
+        start: o.start,
+        text: o.text,
+      }))
+
+      setWordbook((prev) => {
+        const existing = prev.find((w) => w.term.toLowerCase() === key)
+        if (existing) {
+          return prev.map((w) =>
+            w.id === existing.id
+              ? {
+                  ...w,
+                  group: item.group,
+                  zh: item.zh || w.zh,
+                  en: item.en || w.en,
+                  phonetic: item.phonetic || w.phonetic,
+                  audioUrl: item.audioUrl || w.audioUrl,
+                  contexts,
+                }
+              : w
+          )
+        }
+        return [
+          {
+            id: `wb-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            term: item.term,
+            group: item.group,
+            phonetic: item.phonetic || '',
+            audioUrl: item.audioUrl || '',
+            zh: item.zh || '点击下方原句回听语境',
+            en: item.en || '',
+            contexts,
+            addedAt: now,
+            reviewCount: 0,
+            intervalDays: 0,
+            nextReviewAt: now,
+          },
+          ...prev,
+        ]
+      })
+    },
+    [dataset]
+  )
+
+  const triggerDictionaryLookup = useCallback((term: string) => {
+    setInspected((prev) =>
+      prev && prev.term.toLowerCase() === term.toLowerCase()
+        ? { ...prev, lookupLoading: true }
+        : prev
+    )
+    lookupEnglishWord(term).then((res: DictionaryLookupResult | null) => {
+      setInspected((prev) => {
+        if (!prev || prev.term.toLowerCase() !== term.toLowerCase()) return prev
+        const enDef =
+          !prev.en && res
+            ? `${res.partOfSpeech ? `(${res.partOfSpeech}) ` : ''}${res.definition}`
+            : prev.en
+        return {
+          ...prev,
+          phonetic: res?.phonetic || prev.phonetic,
+          audioUrl: res?.audioUrl || prev.audioUrl,
+          en: enDef,
+          dictionary: res,
+          lookupLoading: false,
+        }
+      })
+    })
+  }, [])
+
+  const inspectExpression = useCallback(
+    (expr: ExpressionItem) => {
+      const existing = wordbook.find((w) => w.term.toLowerCase() === expr.term.toLowerCase())
+      setInspected({
+        term: expr.term,
+        category: expr.category,
+        zh: existing?.zh || expr.zh,
+        en: existing?.en || expr.en,
+        phonetic: existing?.phonetic || '',
+        audioUrl: existing?.audioUrl || '',
+        occurrences: expr.occurrences,
+        lookupLoading: settings.autoDictionaryLookup,
+        dictionary: null,
+      })
+      setNoteInput(existing?.zh || expr.zh)
+      if (existing) setSaveGroup(existing.group)
+
+      if (settings.autoDictionaryLookup) {
+        triggerDictionaryLookup(expr.term)
+      }
+    },
+    [settings.autoDictionaryLookup, wordbook, triggerDictionaryLookup]
+  )
+
+  /**
+   * Inspect ANY word/phrase (from word chips, double-click, or drag-selection).
+   * When `autoAdd` is true, immediately adds it to the active wordbook group as well!
+   */
+  const inspectAnyTerm = useCallback(
+    (rawTerm: string, fallbackSeg: Segment | null, autoAdd = false) => {
+      const cleaned = rawTerm.trim().replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
+      if (!cleaned || cleaned.length < 2 || cleaned.length > 48 || !dataset) return
+
+      const curated = exprMap.get(cleaned.toLowerCase())
+      const rx = new RegExp(`\\b${cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+      const matchedSegs = dataset.segments.filter((s) => rx.test(s.text)).slice(0, 30)
+      const baseSegs = matchedSegs.length > 0 ? matchedSegs : fallbackSeg ? [fallbackSeg] : []
+      const occs: ExpressionOccurrence[] = curated
+        ? curated.occurrences
+        : baseSegs.map((s) => ({
+            segId: s.id,
+            ts: s.ts,
+            start: s.start,
+            speaker: s.speaker,
+            chapter: s.chapter,
+            text: s.text,
+          }))
+
+      const existing = wordbook.find((w) => w.term.toLowerCase() === cleaned.toLowerCase())
+      const initZh = curated?.zh || existing?.zh || ''
+      const initEn = curated?.en || existing?.en || ''
+      const targetGroup = existing?.group || saveGroup || firstActiveGroupId
+
+      setInspected({
+        term: curated?.term || cleaned,
+        category: curated?.category,
+        zh: initZh,
+        en: initEn,
+        phonetic: existing?.phonetic || '',
+        audioUrl: existing?.audioUrl || '',
+        occurrences: occs,
+        lookupLoading: settings.autoDictionaryLookup,
+        dictionary: null,
+      })
+      setNoteInput(initZh)
+      if (existing) setSaveGroup(existing.group)
+
+      if (autoAdd && !existing) {
+        upsertWordbookItem({
+          term: curated?.term || cleaned,
+          group: targetGroup,
+          zh: initZh || '点击下方原句回听语境',
+          en: initEn,
+          occurrences: occs,
+        })
+        const grpLabel = wordGroups.find((g) => g.id === targetGroup)?.label || '词本'
+        showToast(`已自动添加「${curated?.term || cleaned}」到 ${grpLabel}`)
+      }
+
+      if (settings.autoDictionaryLookup) {
+        lookupEnglishWord(cleaned).then((res) => {
+          const enDef = res
+            ? `${res.partOfSpeech ? `(${res.partOfSpeech}) ` : ''}${res.definition}`
+            : ''
+          setInspected((prev) => {
+            if (!prev || prev.term.toLowerCase() !== (curated?.term || cleaned).toLowerCase()) {
+              return prev
+            }
+            return {
+              ...prev,
+              phonetic: res?.phonetic || prev.phonetic,
+              audioUrl: res?.audioUrl || prev.audioUrl,
+              en: prev.en || enDef,
+              dictionary: res,
+              lookupLoading: false,
+            }
+          })
+          // Enrich freshly auto-added wordbook entry with IPA & English definition automatically!
+          if (autoAdd && res) {
+            upsertWordbookItem({
+              term: curated?.term || cleaned,
+              group: targetGroup,
+              zh: initZh || '点击下方原句回听语境',
+              en: initEn || enDef,
+              phonetic: res.phonetic,
+              audioUrl: res.audioUrl,
+              occurrences: occs,
+            })
+          }
+        })
+      }
+    },
+    [
+      dataset,
+      exprMap,
+      wordbook,
+      saveGroup,
+      firstActiveGroupId,
+      settings.autoDictionaryLookup,
+      upsertWordbookItem,
+      wordGroups,
+      showToast,
+    ]
+  )
+
+  const playSegment = useCallback(
+    (seg: Segment, onEnded?: () => void) => {
+      setActiveSegId(seg.id)
+      rangeEndCallbackRef.current = onEnded ?? null
+      const shouldLoop = onEnded ? false : loopSentence
+      playerRef.current?.playRange(seg.start, seg.end, shouldLoop, playbackRate)
+    },
+    [loopSentence, playbackRate]
+  )
+
+  const jumpToSegmentById = useCallback(
+    (segId: string, videoIdOverride?: string) => {
+      if (videoIdOverride && videoIdOverride !== activeVideoId) {
+        setActiveVideoId(videoIdOverride)
+        return
+      }
+      if (!dataset) return
+      const seg = segMap.get(segId)
+      if (!seg) return
+      const sl = effectiveSlices.find((s) => s.segmentIds.includes(segId))
+      if (sl) setActiveSliceId(sl.id)
+      setActiveSegId(segId)
+      rangeEndCallbackRef.current = null
+      playerRef.current?.playRange(seg.start, seg.end, loopSentence, playbackRate)
+    },
+    [activeVideoId, dataset, segMap, effectiveSlices, loopSentence, playbackRate]
+  )
+
+  const playFullSlice = useCallback(() => {
+    if (!activeSlice) return
+    rangeEndCallbackRef.current = null
+    playerRef.current?.playRange(activeSlice.start, activeSlice.end, false, playbackRate)
+  }, [activeSlice, playbackRate])
+
+  const stepSegment = useCallback(
+    (delta: number) => {
+      if (!sliceSegments.length || !activeSegment) return
+      const idx = sliceSegments.findIndex((s) => s.id === activeSegment.id)
+      const next = sliceSegments[Math.max(0, Math.min(sliceSegments.length - 1, idx + delta))]
+      if (next) playSegment(next)
+    },
+    [sliceSegments, activeSegment, playSegment]
+  )
+
+  // Global keyboard shortcuts (Cmd+K Library, ',' Settings, Space/R/L/M/Arrows)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setReviewOpen(false)
+        setSettingsOpen(false)
+        setLibraryOpen((v) => !v)
+        return
+      }
+      if (e.key === 'Escape') {
+        if (settingsOpen) setSettingsOpen(false)
+        return
+      }
+      if (libraryOpen || reviewOpen || settingsOpen) return
+
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+
+      if (e.code === 'Space') {
+        e.preventDefault()
+        playerRef.current?.togglePlay()
+      } else if (e.key === ',') {
+        e.preventDefault()
+        setSettingsOpen(true)
+      } else if (e.key.toLowerCase() === 'r' && activeSegment) {
+        e.preventDefault()
+        playSegment(activeSegment)
+      } else if (e.key.toLowerCase() === 'l') {
+        e.preventDefault()
+        setLoopSentence((v) => !v)
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault()
+        setBlindMode((v) => !v)
+        setRevealedSegIds({})
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        stepSegment(-1)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        stepSegment(1)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [libraryOpen, reviewOpen, settingsOpen, activeSegment, playSegment, stepSegment])
+
+  function handleAddWordGroup(label: string, color?: string) {
+    const trimmed = label.trim()
+    if (!trimmed) return
+    const existing = wordGroups.find((g) => g.label.toLowerCase() === trimmed.toLowerCase())
+    if (existing) {
+      setSaveGroup(existing.id)
+      return
+    }
+    const id = `grp-${Date.now().toString(36)}`
+    const nextColor = color || GROUP_COLORS[wordGroups.length % GROUP_COLORS.length]
+    setWordGroups((prev) => [...prev, { id, label: trimmed, color: nextColor }])
+    setSaveGroup(id)
+  }
+
+  function handleRenameGroup(id: string, label: string) {
+    setWordGroups((prev) => prev.map((g) => (g.id === id ? { ...g, label } : g)))
+  }
+
+  function handleDeleteGroup(id: string) {
+    const remaining = wordGroups.filter((g) => g.id !== id)
+    if (remaining.length === 0) return
+    const fallbackId = remaining[0].id
+    setWordGroups(remaining)
+    setWordbook((prev) => prev.map((w) => (w.group === id ? { ...w, group: fallbackId } : w)))
+    if (saveGroup === id) setSaveGroup(fallbackId)
+    if (wbGroupFilter === id) setWbGroupFilter('all')
+  }
+
+  function saveInspectedToWordbook() {
+    if (!inspected) return
+    upsertWordbookItem({
+      term: inspected.term,
+      group: saveGroup,
+      zh: noteInput.trim() || inspected.zh || '点击下方原句回听语境',
+      en: inspected.en,
+      phonetic: inspected.phonetic,
+      audioUrl: inspected.audioUrl,
+      occurrences: inspected.occurrences,
+    })
+    const grpLabel = wordGroups.find((g) => g.id === saveGroup)?.label || '词本'
+    showToast(`已保存到「${grpLabel}」并生成语境闪卡`)
+  }
+
+  function handleRateFlashcard(entryId: string, rating: ReviewRating) {
+    setWordbook((prev) =>
+      prev.map((w) =>
+        w.id === entryId
+          ? applySrsRating(w, rating, Date.now(), masteredGroupId, firstActiveGroupId)
+          : w
+      )
+    )
+  }
+
+  function handleAutoImportedVideo(meta: VideoMeta, ds: VideoDataset) {
+    setBuiltinVideos((prev) => [meta, ...prev.filter((v) => v.id !== meta.id)])
+    setDataset(ds)
+    setActiveVideoId(meta.id)
+    if (ds.slices[0]) {
+      setActiveSliceId(ds.slices[0].id)
+      setActiveSegId(ds.slices[0].segmentIds[0] ?? '')
+    }
+  }
+
+  function handleImportCustomVideo(meta: VideoMeta, ds: VideoDataset) {
+    const next = saveCustomVideo(meta, ds)
+    setCustomVideos(next)
+    setActiveVideoId(meta.id)
+  }
+
+  function handleDeleteCustomVideo(videoId: string) {
+    const next = deleteCustomVideo(videoId)
+    setCustomVideos(next)
+    if (activeVideoId === videoId && builtinVideos[0]) {
+      setActiveVideoId(builtinVideos[0].id)
+    }
+  }
+
+  function handleRestoreBackup(payload: {
+    settings?: AppSettings
+    wordGroups?: CustomWordGroup[]
+    wordbook?: WordbookEntry[]
+    completedSlices?: Record<string, boolean>
+  }) {
+    if (payload.settings) {
+      setSettings(payload.settings)
+      setPlaybackRate(payload.settings.defaultPlaybackRate)
+      setLoopSentence(payload.settings.defaultLoopSentence)
+      setBlindMode(payload.settings.defaultBlindMode)
+    }
+    if (Array.isArray(payload.wordGroups) && payload.wordGroups.length > 0) {
+      setWordGroups(payload.wordGroups)
+    }
+    if (Array.isArray(payload.wordbook)) setWordbook(payload.wordbook)
+    if (payload.completedSlices) setCompletedSlices(payload.completedSlices)
+  }
+
+  function exportWordbookJson() {
+    const blob = new Blob([JSON.stringify({ wordGroups, wordbook }, null, 2)], {
+      type: 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `echolab-wordbook-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const filteredSlices = useMemo(() => {
+    if (!effectiveSlices.length) return []
+    const q = sliceSearch.trim().toLowerCase()
+    if (!q) return effectiveSlices
+    return effectiveSlices.filter(
+      (s) => s.chapter.toLowerCase().includes(q) || s.startTs.includes(q)
+    )
+  }, [effectiveSlices, sliceSearch])
+
+  const filteredExpressions = useMemo(() => {
+    if (!dataset) return []
+    const q = exprSearch.trim().toLowerCase()
+    return dataset.expressions.filter((e) => {
+      if (exprFilter !== 'all' && e.category !== exprFilter) return false
+      if (!q) return true
+      return (
+        e.term.toLowerCase().includes(q) ||
+        e.zh.toLowerCase().includes(q) ||
+        e.en.toLowerCase().includes(q)
+      )
+    })
+  }, [dataset, exprFilter, exprSearch])
+
+  const filteredWordbook = useMemo(() => {
+    if (wbGroupFilter === 'all') return wordbook
+    return wordbook.filter((w) => w.group === wbGroupFilter)
+  }, [wordbook, wbGroupFilter])
+
+  const completedCount = useMemo(() => {
+    if (!dataset) return 0
+    return effectiveSlices.filter((s) => completedSlices[`${dataset.id}:${s.id}`]).length
+  }, [dataset, effectiveSlices, completedSlices])
+
+  const activeSliceKey = dataset && activeSlice ? `${dataset.id}:${activeSlice.id}` : ''
+  const isSliceDone = activeSliceKey ? !!completedSlices[activeSliceKey] : false
+
+  return (
+    <div className="app-root">
+      {/* Top Bar */}
+      <header className="topbar">
+        <div className="brand">
+          <Headphones size={20} className="brand-icon" />
+          <span className="brand-name">EchoLab</span>
+          <span className="brand-sub">Tech Listening & Shadowing Studio</span>
+        </div>
+
+        <div className="topbar-meta">
+          <button
+            className="btn-cmdk"
+            onClick={() => setLibraryOpen(true)}
+            title="打开视频素材库或一键导入视频"
+          >
+            <Film size={14} />
+            <span>视频库 ({allVideos.length})</span>
+            <kbd className="kbd-badge">
+              <Command size={11} />K
+            </kbd>
+          </button>
+
+          <button
+            className="btn btn-review"
+            onClick={() => setReviewOpen(true)}
+            title="按语境挖空 + 原声闪卡复习词本"
+          >
+            <BookOpen size={14} />
+            <span>闪卡复习</span>
+            {dueReviewCount > 0 && <span className="due-badge">{dueReviewCount}</span>}
+          </button>
+
+          {dataset && (
+            <>
+              <span className="stat-pill">
+                <Layers size={13} /> 切分 {completedCount}/{effectiveSlices.length}
+              </span>
+              <span className="stat-pill">
+                <BookMarked size={13} /> 词本 {wordbook.length}
+              </span>
+            </>
+          )}
+
+          <button
+            className="btn btn-ghost"
+            onClick={() => setSettingsOpen(true)}
+            title="全局系统设置 (快捷键 ,)"
+          >
+            <Settings size={15} /> 设置
+          </button>
+        </div>
+      </header>
+
+      {loading ? (
+        <div className="loading-state">正在加载字幕与习语索引...</div>
+      ) : !dataset ? (
+        <div className="loading-state">
+          <h2 style={{ marginTop: 0, color: '#f8fafc' }}>欢迎使用 EchoLab</h2>
+          <p className="muted" style={{ marginBottom: 16 }}>
+            当前视频库为空。点击下方按钮（或按 ⌘K）粘贴任意 YouTube 链接 / ID 即可一键自动导入字幕、切分片段并开始精听跟读。
+          </p>
+          <button className="btn btn-primary btn-lg" onClick={() => setLibraryOpen(true)}>
+            <Film size={16} /> 导入第一个 YouTube 视频 (⌘K)
+          </button>
+        </div>
+      ) : (
+        <main className="workspace">
+          {/* LEFT SIDEBAR */}
+          <aside className="sidebar-left">
+            <button
+              type="button"
+              className="video-card video-card-btn"
+              onClick={() => setLibraryOpen(true)}
+              title="点击切换视频或一键导入新视频 (⌘K)"
+            >
+              <div className="video-card-head">
+                <span className="video-card-label">当前视频 · 点击切换</span>
+                <span className="kbd-mini">⌘K</span>
+              </div>
+              <div className="video-card-title">{dataset.title}</div>
+              <div className="video-meta-grid">
+                <span>
+                  口音：{dataset.accent} · {dataset.durationTs}
+                </span>
+                <span>演讲者：{dataset.speakers}</span>
+              </div>
+            </button>
+
+            <div className="tab-strip">
+              <button
+                className={leftTab === 'slices' ? 'tab active' : 'tab'}
+                onClick={() => setLeftTab('slices')}
+                title={`当前按 ${formatSliceDurationLabel(settings.targetSliceSeconds)} 切分，可在右上角「设置」中调整`}
+              >
+                切分 ({effectiveSlices.length})
+              </button>
+              <button
+                className={leftTab === 'expressions' ? 'tab active' : 'tab'}
+                onClick={() => setLeftTab('expressions')}
+              >
+                习语库 ({dataset.expressionCount})
+              </button>
+              <button
+                className={leftTab === 'wordbook' ? 'tab active' : 'tab'}
+                onClick={() => setLeftTab('wordbook')}
+              >
+                词本 ({wordbook.length})
+              </button>
+            </div>
+
+            {leftTab === 'slices' && (
+              <div className="list-pane">
+                <div className="search-box">
+                  <Search size={14} />
+                  <input
+                    placeholder="按章节或时间过滤（如 Claude / 18:）"
+                    value={sliceSearch}
+                    onChange={(e) => setSliceSearch(e.target.value)}
+                  />
+                </div>
+                <div className="scroll-list">
+                  {filteredSlices.map((sl) => {
+                    const done = !!completedSlices[`${dataset.id}:${sl.id}`]
+                    const active = sl.id === activeSlice?.id
+                    return (
+                      <button
+                        key={sl.id}
+                        className={`slice-item ${active ? 'active' : ''}`}
+                        onClick={() => {
+                          setActiveSliceId(sl.id)
+                          if (sl.segmentIds[0]) setActiveSegId(sl.segmentIds[0])
+                          setRevealedSegIds({})
+                        }}
+                      >
+                        <div className="slice-top">
+                          <span className="slice-time">
+                            {sl.startTs} – {sl.endTs}
+                          </span>
+                          <span className="slice-count">
+                            {done ? (
+                              <CheckCircle2 size={14} className="icon-done" />
+                            ) : (
+                              <Circle size={13} className="icon-todo" />
+                            )}
+                            {sl.segmentIds.length} 句
+                          </span>
+                        </div>
+                        <div className="slice-chapter">{sl.chapter}</div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {leftTab === 'expressions' && (
+              <div className="list-pane">
+                <div className="search-box">
+                  <Search size={14} />
+                  <input
+                    placeholder="搜索习语 / 短语 / 中文解释"
+                    value={exprSearch}
+                    onChange={(e) => setExprSearch(e.target.value)}
+                  />
+                </div>
+                <div className="filter-pills">
+                  {(['all', 'idiom', 'phrasal', 'tech', 'slang'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      className={exprFilter === cat ? 'pill active' : 'pill'}
+                      onClick={() => setExprFilter(cat)}
+                    >
+                      {cat === 'all' ? '全部' : CATEGORY_META[cat].label}
+                    </button>
+                  ))}
+                </div>
+                <div className="scroll-list">
+                  {filteredExpressions.map((expr) => (
+                    <button
+                      key={expr.term}
+                      className={`expr-list-item ${
+                        inspected?.term.toLowerCase() === expr.term.toLowerCase() ? 'active' : ''
+                      }`}
+                      onClick={() => inspectExpression(expr)}
+                    >
+                      <div className="expr-row-top">
+                        <strong>{expr.term}</strong>
+                        <span className={`tag-mini ${CATEGORY_META[expr.category].cls}`}>
+                          {CATEGORY_META[expr.category].label} · {expr.count}次
+                        </span>
+                      </div>
+                      <div className="expr-row-zh">{expr.zh}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {leftTab === 'wordbook' && (
+              <div className="list-pane">
+                <div className="wb-top-actions">
+                  <button
+                    className="btn btn-primary btn-full"
+                    disabled={wordbook.length === 0}
+                    onClick={() => setReviewOpen(true)}
+                  >
+                    <BookOpen size={14} /> 语境闪卡复习（待复习 {dueReviewCount}）
+                  </button>
+                  {wordbook.length > 0 && (
+                    <button className="btn-icon-text" onClick={exportWordbookJson} title="导出 JSON">
+                      <Download size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="filter-pills">
+                  <button
+                    className={wbGroupFilter === 'all' ? 'pill active' : 'pill'}
+                    onClick={() => setWbGroupFilter('all')}
+                  >
+                    全部 ({wordbook.length})
+                  </button>
+                  {wordGroups.map((g) => (
+                    <button
+                      key={g.id}
+                      className={wbGroupFilter === g.id ? 'pill active' : 'pill'}
+                      onClick={() => setWbGroupFilter(g.id)}
+                    >
+                      <span className="pill-dot" style={{ background: g.color }} />
+                      {g.label} ({wordbook.filter((w) => w.group === g.id).length})
+                    </button>
+                  ))}
+                  <button
+                    className="pill pill-add"
+                    onClick={() => setShowInlineNewGroup((v) => !v)}
+                    title="新增自定义分类"
+                  >
+                    + 新分类
+                  </button>
+                </div>
+
+                {showInlineNewGroup && (
+                  <div className="inline-group-creator">
+                    <input
+                      placeholder="输入新分类名，回车创建"
+                      value={inlineNewGroup}
+                      onChange={(e) => setInlineNewGroup(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && inlineNewGroup.trim()) {
+                          handleAddWordGroup(inlineNewGroup.trim())
+                          setInlineNewGroup('')
+                          setShowInlineNewGroup(false)
+                        }
+                      }}
+                    />
+                    <button
+                      className="btn btn-primary"
+                      disabled={!inlineNewGroup.trim()}
+                      onClick={() => {
+                        handleAddWordGroup(inlineNewGroup.trim())
+                        setInlineNewGroup('')
+                        setShowInlineNewGroup(false)
+                      }}
+                    >
+                      添加
+                    </button>
+                  </div>
+                )}
+
+                <div className="scroll-list">
+                  {filteredWordbook.length === 0 ? (
+                    <div className="empty-hint">
+                      点击当前句下方的任意单词按钮即可一键自动添加，也可以在字幕里划选多词短语入本。
+                    </div>
+                  ) : (
+                    filteredWordbook.map((entry) => (
+                      <div key={entry.id} className="wb-card">
+                        <div className="wb-card-top">
+                          <div>
+                            <strong>{entry.term}</strong>
+                            {entry.phonetic && <span className="wb-phonetic">{entry.phonetic}</span>}
+                          </div>
+                          <div className="wb-card-actions">
+                            <select
+                              className="mini-select"
+                              value={entry.group}
+                              onChange={(e) => {
+                                const nextG = e.target.value
+                                setWordbook((prev) =>
+                                  prev.map((w) => (w.id === entry.id ? { ...w, group: nextG } : w))
+                                )
+                              }}
+                            >
+                              {wordGroups.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.label}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              className="icon-btn"
+                              onClick={() =>
+                                setWordbook((prev) => prev.filter((w) => w.id !== entry.id))
+                              }
+                              title="删除"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="wb-card-zh">{entry.zh}</div>
+                        <div className="wb-contexts">
+                          {entry.contexts.slice(0, 2).map((ctx, i) => (
+                            <button
+                              key={i}
+                              className="ctx-jump"
+                              onClick={() => jumpToSegmentById(ctx.segId, ctx.videoId)}
+                            >
+                              <span className="ctx-ts">▶ {ctx.ts}</span>
+                              <span className="ctx-text">{ctx.text}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </aside>
+
+          {/* CENTER STAGE */}
+          <section className="center-stage">
+            <div className="player-block">
+              <YouTubePlayer
+                ref={playerRef}
+                videoId={dataset.youtubeId}
+                playbackRate={playbackRate}
+                onTimeUpdate={setCurrentTime}
+                onPlayingChange={setIsPlaying}
+                onRangeEnded={() => {
+                  const cb = rangeEndCallbackRef.current
+                  rangeEndCallbackRef.current = null
+                  cb?.()
+                }}
+              />
+
+              <div className="control-bar">
+                <div className="ctrl-group">
+                  <button
+                    className="btn btn-primary"
+                    onClick={playFullSlice}
+                    title={`从头完整播放当前 ${formatSliceDurationLabel(settings.targetSliceSeconds)} 切分（适合盲听）`}
+                  >
+                    <Volume2 size={15} /> 播整段 ({formatSliceDurationLabel(settings.targetSliceSeconds)})
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => activeSegment && playSegment(activeSegment)}
+                    title="重播当前句 (快捷键 R)"
+                  >
+                    <RotateCcw size={14} /> 重播本句 (R)
+                  </button>
+                  <button className="btn btn-ghost" onClick={() => stepSegment(-1)} title="上一句 (←)">
+                    <SkipBack size={14} />
+                  </button>
+                  <button className="btn btn-ghost" onClick={() => stepSegment(1)} title="下一句 (→)">
+                    <SkipForward size={14} />
+                  </button>
+                </div>
+
+                <div className="ctrl-group">
+                  <div className="speed-pills">
+                    {SPEEDS.map((sp) => (
+                      <button
+                        key={sp}
+                        className={playbackRate === sp ? 'pill active' : 'pill'}
+                        onClick={() => {
+                          setPlaybackRate(sp)
+                          playerRef.current?.setRate(sp)
+                        }}
+                      >
+                        {sp}x
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    className={loopSentence ? 'btn btn-toggle active' : 'btn btn-toggle'}
+                    onClick={() => setLoopSentence((v) => !v)}
+                    title="单句循环 (快捷键 L)"
+                  >
+                    <Repeat size={14} /> 单句循环 (L)
+                  </button>
+
+                  <button
+                    className={blindMode ? 'btn btn-toggle active' : 'btn btn-toggle'}
+                    onClick={() => {
+                      setBlindMode((v) => !v)
+                      setRevealedSegIds({})
+                    }}
+                    title="遮罩字幕练盲听 (快捷键 M)"
+                  >
+                    {blindMode ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {blindMode ? '盲听遮罩开 (M)' : '盲听遮罩 (M)'}
+                  </button>
+                </div>
+              </div>
+
+              {activeSlice && (
+                <div className="slice-banner">
+                  <div>
+                    <strong>
+                      {activeSlice.chapter} ({activeSlice.startTs} – {activeSlice.endTs})
+                    </strong>
+                    <span className="banner-sub">
+                      {isPlaying ? `播放中 ${Math.floor(currentTime)}s` : '已暂停'} · 选中任意句即可点词一键加入词本，也可拖选多词短语
+                    </span>
+                  </div>
+                  <button
+                    className={isSliceDone ? 'btn btn-done' : 'btn btn-ghost'}
+                    onClick={() =>
+                      setCompletedSlices((prev) => ({
+                        ...prev,
+                        [activeSliceKey]: !prev[activeSliceKey],
+                      }))
+                    }
+                  >
+                    <CheckCircle2 size={14} /> {isSliceDone ? '本切片已过关' : '标记已过关'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="slice-expr-bar">
+              <span className="bar-label">
+                <Filter size={13} /> 本段习语预热：
+              </span>
+              {sliceExpressions.map((ex) => (
+                <button
+                  key={ex.term}
+                  className={`expr-chip ${CATEGORY_META[ex.category].cls} ${
+                    inspected?.term.toLowerCase() === ex.term.toLowerCase() ? 'selected' : ''
+                  }`}
+                  onClick={() => inspectExpression(ex)}
+                >
+                  {ex.term} <span className="chip-zh">({ex.zh.split('/')[0].trim()})</span>
+                </button>
+              ))}
+              {aiSliceIdioms.map((aiEx) => (
+                <button
+                  key={`ai-${aiEx.term}`}
+                  className={`expr-chip expr-chip-ai ${CATEGORY_META[aiEx.category].cls} ${
+                    inspected?.term.toLowerCase() === aiEx.term.toLowerCase() ? 'selected' : ''
+                  }`}
+                  title={aiEx.whyImportant || aiEx.en || aiEx.zh}
+                  onClick={() => {
+                    const rx = new RegExp(
+                      `\\b${aiEx.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+                      'i'
+                    )
+                    const occSegs = dataset.segments.filter((s) => rx.test(s.text)).slice(0, 30)
+                    const base = occSegs.length
+                      ? occSegs
+                      : sliceSegments.filter((s) =>
+                          s.text.toLowerCase().includes(aiEx.term.toLowerCase())
+                        )
+                    const occs = (base.length ? base : activeSegment ? [activeSegment] : []).map(
+                      (s) => ({
+                        segId: s.id,
+                        ts: s.ts,
+                        start: s.start,
+                        speaker: s.speaker,
+                        chapter: s.chapter,
+                        text: s.text,
+                      })
+                    )
+                    inspectExpression({
+                      term: aiEx.term,
+                      category: aiEx.category,
+                      zh: aiEx.zh,
+                      en: aiEx.en,
+                      count: occs.length,
+                      occurrences: occs,
+                    })
+                  }}
+                >
+                  ✦ {aiEx.term} <span className="chip-zh">({aiEx.zh.split('/')[0].trim()})</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className="btn-ai-mine"
+                disabled={miningSliceIdioms}
+                onClick={() => void handleMineSliceIdioms()}
+                title={`用本机 ${settings.aiModel} 扫描本段字幕，挖掘隐藏习语与工程黑话`}
+              >
+                {miningSliceIdioms ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Bot size={12} />
+                )}
+                {miningSliceIdioms
+                  ? '本机模型挖掘中...'
+                  : aiSliceIdioms.length > 0
+                    ? 'AI 重挖本段习语'
+                    : 'AI 挖本段隐藏习语'}
+              </button>
+              {miningSliceErr && <span className="mine-err">{miningSliceErr}</span>}
+            </div>
+
+            {/* Interactive Sentences with Click-Any-Word Token Bar on Active Row */}
+            <div className="transcript-list">
+              {sliceSegments.map((seg, idx) => {
+                const isActive = seg.id === activeSegment?.id
+                const isBlurred = blindMode && !revealedSegIds[seg.id]
+                const clickableWords = isActive && !isBlurred ? extractClickableWords(seg.text) : []
+
+                return (
+                  <div
+                    key={seg.id}
+                    className={`seg-row ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      const sel = window.getSelection()?.toString().trim()
+                      if (sel && sel.length >= 2) return
+                      playSegment(seg)
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation()
+                      const sel = window.getSelection()?.toString().trim()
+                      if (sel) inspectAnyTerm(sel, seg, settings.quickClickAddsToWordbook)
+                    }}
+                    onMouseUp={() => {
+                      const sel = window.getSelection()?.toString().trim()
+                      if (sel && sel.length >= 2 && sel.split(/\s+/).length <= 5) {
+                        inspectAnyTerm(sel, seg, false)
+                      }
+                    }}
+                  >
+                    <div className="seg-meta">
+                      <span className="seg-idx">#{idx + 1}</span>
+                      <span className="seg-ts">{seg.ts}</span>
+                      <span className="seg-speaker">{seg.speaker}</span>
+                      {blindMode && (
+                        <button
+                          type="button"
+                          className="peek-btn"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setRevealedSegIds((prev) => ({ ...prev, [seg.id]: !prev[seg.id] }))
+                          }}
+                        >
+                          {isBlurred ? '偷看本句' : '重新遮住'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className={`seg-text ${isBlurred ? 'blurred' : ''}`}>
+                      {renderHighlightedText(seg, exprMap, inspectExpression)}
+                    </div>
+
+                    {/* Zero-friction Click-Any-Word Bar for the active sentence */}
+                    {clickableWords.length > 0 && (
+                      <div
+                        className="word-chips-bar"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="word-chips-label">点词一键入本：</span>
+                        {clickableWords.map((w) => {
+                          const saved = wordbookTermSet.has(w.toLowerCase())
+                          return (
+                            <button
+                              key={w}
+                              type="button"
+                              className={`word-chip ${saved ? 'saved' : ''}`}
+                              onClick={() => inspectAnyTerm(w, seg, true)}
+                              title={
+                                saved
+                                  ? '已在词本中，点击查看音标与全片语境'
+                                  : '点击自动查音标、关联全片例句并加入当前词本分类'
+                              }
+                            >
+                              {saved ? <Check size={11} /> : <Plus size={11} />}
+                              {w}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+
+          {/* RIGHT INSPECTOR */}
+          <aside className="sidebar-right">
+            <RecorderPanel
+              segment={activeSegment}
+              sliceReferenceText={sliceReferenceText}
+              settings={settings}
+              speechLang={settings.speechLang}
+              abPauseMs={settings.abPauseMs}
+              onPlayOriginal={(seg, onEnded) => playSegment(seg, onEnded)}
+              onPauseOriginal={() => playerRef.current?.pause()}
+            />
+
+            <InspectorPanel
+              inspected={inspected}
+              settings={settings}
+              videoId={dataset.id}
+              videoTitle={dataset.title}
+              activeSegment={activeSegment}
+              surroundingContext={surroundingContext}
+              categoryMeta={CATEGORY_META}
+              savedEntry={
+                inspected
+                  ? wordbook.find((w) => w.term.toLowerCase() === inspected.term.toLowerCase()) ??
+                    null
+                  : null
+              }
+              wordGroups={wordGroups}
+              videoExpressions={dataset.expressions}
+              noteInput={noteInput}
+              saveGroup={saveGroup}
+              savedToast={savedToast}
+              onChangeNote={setNoteInput}
+              onChangeSaveGroup={setSaveGroup}
+              onAddGroup={(label) => handleAddWordGroup(label)}
+              onSaveToWordbook={saveInspectedToWordbook}
+              onRemoveFromWordbook={(entryId) => {
+                setWordbook((prev) => prev.filter((w) => w.id !== entryId))
+                showToast('已从词本移出')
+              }}
+              onJumpToSegment={(segId) => jumpToSegmentById(segId)}
+              onInspectTerm={(term) => inspectAnyTerm(term, activeSegment, false)}
+              onInspectExpression={inspectExpression}
+              onRetryLookup={triggerDictionaryLookup}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          </aside>
+        </main>
+      )}
+
+      {/* Cmd+K Video Library Modal */}
+      <LibraryModal
+        open={libraryOpen}
+        videos={allVideos}
+        activeVideoId={activeVideoId}
+        completedSlices={completedSlices}
+        settings={settings}
+        onClose={() => setLibraryOpen(false)}
+        onSelectVideo={(id) => setActiveVideoId(id)}
+        onAutoImportedVideo={handleAutoImportedVideo}
+        onImportCustomVideo={handleImportCustomVideo}
+        onDeleteCustomVideo={handleDeleteCustomVideo}
+      />
+
+      {/* Context Flashcard Review Modal */}
+      <FlashcardReviewModal
+        open={reviewOpen}
+        entries={wordbook}
+        masteredGroupId={masteredGroupId}
+        onClose={() => setReviewOpen(false)}
+        onRate={handleRateFlashcard}
+        onPlayContext={(videoId, segId) => {
+          jumpToSegmentById(segId, videoId)
+        }}
+      />
+
+      {/* Panoramic System Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        wordGroups={wordGroups}
+        wordbook={wordbook}
+        completedSlices={completedSlices}
+        onClose={() => setSettingsOpen(false)}
+        onChangeSettings={(next) => {
+          setSettings(next)
+          setPlaybackRate(next.defaultPlaybackRate)
+          setLoopSentence(next.defaultLoopSentence)
+          setBlindMode(next.defaultBlindMode)
+        }}
+        onAddGroup={handleAddWordGroup}
+        onRenameGroup={handleRenameGroup}
+        onDeleteGroup={handleDeleteGroup}
+        onRestoreBackup={handleRestoreBackup}
+      />
+    </div>
+  )
+}

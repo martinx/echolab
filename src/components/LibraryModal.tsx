@@ -1,0 +1,496 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Film,
+  Loader2,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react'
+import type { AppSettings, VideoDataset, VideoMeta } from '../types'
+import { extractYouTubeId } from '../utils/dictionary'
+import { buildCustomDataset, formatSliceDurationLabel } from '../utils/transcriptParser'
+
+interface Props {
+  open: boolean
+  videos: VideoMeta[]
+  activeVideoId: string
+  completedSlices: Record<string, boolean>
+  settings: AppSettings
+  onClose: () => void
+  onSelectVideo: (videoId: string) => void
+  onAutoImportedVideo: (meta: VideoMeta, dataset: VideoDataset) => void
+  onImportCustomVideo: (meta: VideoMeta, dataset: VideoDataset) => void
+  onDeleteCustomVideo: (videoId: string) => void
+}
+
+const ACCENT_FILTERS = ['全部', 'US', 'Indian', 'UK / Other'] as const
+const ACCENT_OPTIONS = ['US Tech (Silicon Valley)', 'Indian Tech (IN)', 'UK / International']
+
+export function LibraryModal({
+  open,
+  videos,
+  activeVideoId,
+  completedSlices,
+  settings,
+  onClose,
+  onSelectVideo,
+  onAutoImportedVideo,
+  onImportCustomVideo,
+  onDeleteCustomVideo,
+}: Props) {
+  const [mode, setMode] = useState<'browse' | 'import'>('browse')
+  const [query, setQuery] = useState('')
+  const [accentFilter, setAccentFilter] = useState<(typeof ACCENT_FILTERS)[number]>('全部')
+  const [tagFilter, setTagFilter] = useState<string>('全部')
+  const [cursor, setCursor] = useState(0)
+
+  // One-input automatic import
+  const [urlInput, setUrlInput] = useState('')
+  const [autoLoading, setAutoLoading] = useState(false)
+  const [importErr, setImportErr] = useState<string | null>(null)
+  const [importStatus, setImportStatus] = useState<string | null>(null)
+
+  // Optional manual fallback accordion
+  const [showManual, setShowManual] = useState(false)
+  const [titleInput, setTitleInput] = useState('')
+  const [speakersInput, setSpeakersInput] = useState('')
+  const [accentInput, setAccentInput] = useState(ACCENT_OPTIONS[1])
+  const [tagsInput, setTagsInput] = useState('System Design, Backend')
+  const [subInput, setSubInput] = useState('')
+
+  const searchRef = useRef<HTMLInputElement | null>(null)
+  const urlRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (open && mode === 'browse') {
+      window.setTimeout(() => searchRef.current?.focus(), 20)
+      setCursor(0)
+    } else if (open && mode === 'import') {
+      window.setTimeout(() => urlRef.current?.focus(), 20)
+    }
+  }, [open, mode])
+
+  const allTags = useMemo(() => {
+    const s = new Set<string>()
+    videos.forEach((v) => v.tags.forEach((t) => s.add(t)))
+    return ['全部', ...Array.from(s)]
+  }, [videos])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return videos.filter((v) => {
+      if (accentFilter === 'US' && !v.accent.toLowerCase().includes('us')) return false
+      if (accentFilter === 'Indian' && !v.accent.toLowerCase().includes('indian')) return false
+      if (
+        accentFilter === 'UK / Other' &&
+        (v.accent.toLowerCase().includes('us') || v.accent.toLowerCase().includes('indian'))
+      ) {
+        return false
+      }
+      if (tagFilter !== '全部' && !v.tags.includes(tagFilter)) return false
+      if (!q) return true
+      return (
+        v.title.toLowerCase().includes(q) ||
+        v.speakers.toLowerCase().includes(q) ||
+        v.accent.toLowerCase().includes(q) ||
+        v.tags.some((t) => t.toLowerCase().includes(q))
+      )
+    })
+  }, [videos, query, accentFilter, tagFilter])
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      } else if (mode === 'browse' && filtered.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          setCursor((c) => (c + 1) % filtered.length)
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          setCursor((c) => (c - 1 + filtered.length) % filtered.length)
+        } else if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'BUTTON') {
+          e.preventDefault()
+          const target = filtered[cursor]
+          if (target) {
+            onSelectVideo(target.id)
+            onClose()
+          }
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, mode, filtered, cursor, onClose, onSelectVideo])
+
+  if (!open) return null
+
+  function getDoneCount(v: VideoMeta): number {
+    let n = 0
+    const prefix = `${v.id}:`
+    Object.entries(completedSlices).forEach(([k, val]) => {
+      if (val && k.startsWith(prefix)) n++
+    })
+    return n
+  }
+
+  async function handleAutoImport() {
+    setImportErr(null)
+    setImportStatus(null)
+    const ytId = extractYouTubeId(urlInput)
+    if (!ytId) {
+      setImportErr('请输入有效的 YouTube 链接或 11 位视频 ID（例如 Ghu6Od2nCuA）。')
+      return
+    }
+
+    setAutoLoading(true)
+    setImportStatus(
+      `正在自动拉取视频元数据、下载英文字幕、按 ${formatSliceDurationLabel(
+        settings.targetSliceSeconds
+      )} 切分片段并索引习语...`
+    )
+    try {
+      const res = await fetch('/api/import-youtube', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          urlOrId: ytId,
+          proxy: settings.importProxy,
+          cookies: settings.importCookiesBrowser,
+          cookiesFile: settings.importCookiesFile,
+          sliceSec: settings.targetSliceSeconds,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.ok) {
+        setImportErr(data.error || '自动抓取字幕失败，请在右上角「设置 → 视频自动导入」配置代理或 Cookie，或展开下方手动粘贴字幕。')
+        setShowManual(true)
+        return
+      }
+      onAutoImportedVideo(data.meta, data.dataset)
+      setUrlInput('')
+      setImportStatus(null)
+      setMode('browse')
+      onClose()
+    } catch {
+      setImportErr('无法连接本地自动导入服务，请确认通过 bun run dev 启动，或展开下方手动粘贴字幕。')
+      setShowManual(true)
+    } finally {
+      setAutoLoading(false)
+    }
+  }
+
+  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setSubInput(reader.result)
+    }
+    reader.readAsText(file)
+  }
+
+  function handleManualSubmit() {
+    setImportErr(null)
+    const ytId = extractYouTubeId(urlInput)
+    if (!ytId) {
+      setImportErr('请先在上方填入 YouTube 链接或 11 位视频 ID。')
+      return
+    }
+    try {
+      const tags = tagsInput
+        .split(/[,，]/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+      const { meta, dataset } = buildCustomDataset({
+        youtubeId: ytId,
+        title: titleInput.trim() || `YouTube Video ${ytId}`,
+        speakers: speakersInput || 'Speaker',
+        accent: accentInput,
+        tags,
+        rawTranscript: subInput,
+        targetSliceSeconds: settings.targetSliceSeconds,
+      })
+      onImportCustomVideo(meta, dataset)
+      setUrlInput('')
+      setTitleInput('')
+      setSpeakersInput('')
+      setSubInput('')
+      setShowManual(false)
+      setMode('browse')
+      onClose()
+    } catch (err) {
+      setImportErr(err instanceof Error ? err.message : '字幕解析失败')
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-shell modal-lg" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title-row">
+            <Film size={18} className="brand-icon" />
+            <strong>视频素材库 · Video Library</strong>
+            <span className="kbd-hint">⌘K 唤起 · ↑↓ 选择 · Enter 切换</span>
+          </div>
+          <div className="modal-header-actions">
+            <button
+              className={mode === 'browse' ? 'btn btn-toggle active' : 'btn btn-ghost'}
+              onClick={() => setMode('browse')}
+            >
+              全部视频 ({videos.length})
+            </button>
+            <button
+              className={mode === 'import' ? 'btn btn-primary' : 'btn btn-ghost'}
+              onClick={() => setMode('import')}
+            >
+              <Plus size={14} /> 一键导入视频
+            </button>
+            <button className="icon-btn" onClick={onClose} title="关闭 (Esc)">
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {mode === 'browse' ? (
+          <div className="modal-body">
+            <div className="lib-search-bar">
+              <Search size={16} />
+              <input
+                ref={searchRef}
+                placeholder="搜索视频标题、演讲者、口音或技术主题..."
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value)
+                  setCursor(0)
+                }}
+              />
+            </div>
+
+            <div className="lib-filters">
+              <div className="filter-group">
+                <span className="filter-label">口音：</span>
+                {ACCENT_FILTERS.map((a) => (
+                  <button
+                    key={a}
+                    className={accentFilter === a ? 'pill active' : 'pill'}
+                    onClick={() => setAccentFilter(a)}
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+              <div className="filter-group">
+                <span className="filter-label">主题：</span>
+                {allTags.slice(0, 8).map((t) => (
+                  <button
+                    key={t}
+                    className={tagFilter === t ? 'pill active' : 'pill'}
+                    onClick={() => setTagFilter(t)}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="lib-grid">
+              {filtered.length === 0 ? (
+                <div className="empty-hint">
+                  没有匹配的视频。点右上角「+ 一键导入视频」，只需输入 YouTube 链接或 ID 即可自动解析入库。
+                </div>
+              ) : (
+                filtered.map((v, idx) => {
+                  const done = getDoneCount(v)
+                  const pct = v.sliceCount > 0 ? Math.round((done / v.sliceCount) * 100) : 0
+                  const isActive = v.id === activeVideoId
+                  const isFocused = idx === cursor
+                  return (
+                    <div
+                      key={v.id}
+                      className={`lib-card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
+                      onClick={() => {
+                        onSelectVideo(v.id)
+                        onClose()
+                      }}
+                      onMouseEnter={() => setCursor(idx)}
+                    >
+                      <img
+                        className="lib-thumb"
+                        src={`https://i.ytimg.com/vi/${v.youtubeId}/mqdefault.jpg`}
+                        alt={v.title}
+                        loading="lazy"
+                      />
+                      <div className="lib-info">
+                        <div className="lib-card-top">
+                          <span className="lib-title">{v.title}</span>
+                          {v.isCustom && (
+                            <button
+                              className="icon-btn"
+                              title="移除本地导入视频"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onDeleteCustomVideo(v.id)
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="lib-meta">
+                          <span>{v.speakers}</span> · <span>{v.accent}</span> ·{' '}
+                          <span>{v.durationTs}</span>
+                        </div>
+                        <div className="lib-tags">
+                          {v.tags.map((t) => (
+                            <span key={t} className="tag-mini cat-tech">
+                              {t}
+                            </span>
+                          ))}
+                          <span className="tag-mini cat-idiom">习语 {v.expressionCount}</span>
+                        </div>
+                        <div className="lib-progress-row">
+                          <div className="progress-track">
+                            <div className="progress-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                          <span className="progress-label">
+                            {isActive && <CheckCircle2 size={12} className="icon-done" />} {done}/
+                            {v.sliceCount} 切片 ({pct}%)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="modal-body import-form">
+            <div className="auto-import-hero">
+              <div className="auto-import-title">
+                <Sparkles size={16} className="brand-icon" />
+                <strong>全自动导入：只需粘贴 YouTube 链接或 11 位 ID</strong>
+              </div>
+              <p className="muted-sm">
+                系统将自动抓取标题/演讲者/章节、下载英文字幕、识别口音与技术标签、按{' '}
+                {Math.round(settings.targetSliceSeconds / 60 * 10) / 10} 分钟自动切片并高亮习语短语。
+              </p>
+
+              <div className="auto-import-row">
+                <input
+                  ref={urlRef}
+                  placeholder="粘贴 YouTube 链接或 ID，例如：Ghu6Od2nCuA 或 https://www.youtube.com/watch?v=..."
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !autoLoading && urlInput.trim()) {
+                      handleAutoImport()
+                    }
+                  }}
+                />
+                <button
+                  className="btn btn-primary btn-import-go"
+                  disabled={autoLoading || !urlInput.trim()}
+                  onClick={handleAutoImport}
+                >
+                  {autoLoading ? (
+                    <>
+                      <Loader2 size={14} className="spin" /> 自动解析中...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={14} /> 一键自动导入
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {importStatus && autoLoading && <div className="status-info">{importStatus}</div>}
+              {importErr && <div className="error-banner">{importErr}</div>}
+            </div>
+
+            <button
+              type="button"
+              className="manual-toggle-btn"
+              onClick={() => setShowManual((v) => !v)}
+            >
+              {showManual ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              手动粘贴字幕（网络受限或离线备选）
+            </button>
+
+            {showManual && (
+              <div className="manual-box">
+                <div className="form-grid-2">
+                  <label className="field">
+                    <span>视频标题（可选）</span>
+                    <input
+                      placeholder="留空则按视频 ID 命名"
+                      value={titleInput}
+                      onChange={(e) => setTitleInput(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>口音分类</span>
+                    <select value={accentInput} onChange={(e) => setAccentInput(e.target.value)}>
+                      {ACCENT_OPTIONS.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>演讲者</span>
+                    <input
+                      placeholder="如：Gaurav Sen"
+                      value={speakersInput}
+                      onChange={(e) => setSpeakersInput(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>主题标签（逗号分隔）</span>
+                    <input
+                      value={tagsInput}
+                      onChange={(e) => setTagsInput(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="field">
+                  <div className="field-label-row">
+                    <span>英文字幕内容（.vtt / .srt / [00:15] 文本）</span>
+                    <label className="btn-upload">
+                      <Upload size={13} /> 上传 .vtt / .srt 文件
+                      <input type="file" accept=".vtt,.srt,.txt" onChange={handleFileUpload} hidden />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={5}
+                    placeholder={'WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nToday we discuss distributed rate limiting...'}
+                    value={subInput}
+                    onChange={(e) => setSubInput(e.target.value)}
+                  />
+                </div>
+
+                <div className="modal-footer-row">
+                  <button className="btn btn-primary" onClick={handleManualSubmit}>
+                    <Plus size={14} /> 解析手动字幕并入库
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

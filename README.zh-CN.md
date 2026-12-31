@@ -1,0 +1,94 @@
+# EchoLab — 本地优先的英语精听与跟读 AI 工作台
+
+[English](./README.md) | [简体中文](./README.zh-CN.md)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Bun](https://img.shields.io/badge/Runtime-Bun-black.svg)](https://bun.sh)
+[![React 19](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev)
+[![Ollama Compatible](https://img.shields.io/badge/Local%20LLM-Ollama%20%2F%20OpenAI--Compat-7c3aed.svg)](https://ollama.com)
+
+**EchoLab** 是一款完全本地运行的英语精听、习语积累与口语跟读工作台，专为开发者与技术从业者打造：支持直接导入 YouTube 技术播客与工程演讲，结合 **本机 Ollama 大模型**（或任意 OpenAI 兼容 API），把“听不懂连读、背不住习语、说不出地道表达”拆解成高效闭环。
+
+---
+
+## 核心功能
+
+- **一键导入 YouTube 视频（`⌘K` 视频素材库）**
+  - 只需粘贴 YouTube 链接或 11 位视频 ID，自动拉取标题/演讲者/英文字幕、识别口音与技术标签、按设定时长切分并索引高频习语。
+  - 同时支持手动粘贴或上传 `.vtt` / `.srt` / `[MM:SS]` 字幕作为离线兜底。
+- **实时可调精听切分时长**
+  - 在「设置」中自由调整切分分钟数（`0.5`–`30` 分钟，默认 `2` 分钟），立即对当前视频实时重新切分，无需重新导入。
+- **专为精听打磨的播放控制**
+  - 严格对齐 YouTube 原生离散倍速（`0.5x / 0.75x / 1.0x / 1.25x / 1.5x`）、单句循环（`L`）、盲听字幕模糊遮罩（`M`）与单句偷看、整段连播。
+- **点词一键入本 + 5-Tab 深度语义面板**
+  - 点击当前句下方任意单词按钮（或在字幕中划选多词短语），自动关联全片出现语境并加入自定义词本分类。
+  - **5 个深度学习 Tab**：
+    1. **语境**：全片所有出现句高亮展示，点击直跳对应秒数原声。
+    2. **AI 精讲**：本机 Ollama / 云端模型结合**当前原句与上下文**精讲该词——包含地道语境义、本义→工程义画面联想桥梁、本句连读/习语顺带拆解、同场景地道替换句（本地缓存，二次查看 0ms 秒开），支持 **中英双语** 与 **纯英文直觉（English Only）** 双模式。
+    3. **释义**：全词性英英释义与原版例句朗读。
+    4. **习语**：相关高频习语、本片真实高频语块搭配、可点击跳转的近义/反义词集群。
+    5. **听辨**：美音/英音音标发音、词根词缀拆解、连读/闪音提示，以及 YouGlish / 剑桥双解 / Etymonline 一键外链。
+- **双模式口语训练：跟读 AB 对比 + 自由复述 AI 教练**
+  - **跟读 AB 对比**：按 `V` 录音，支持原声→自录自动衔接对比与逐词清晰度 Diff。
+  - **自由复述 AI 教练**：听完切分后用自己的英语复述要点，本机模型给出自然度评分、中式表达修正对照，以及保留原意的 **Native Rewrite（带一键朗读范例）**。
+- **稀疏切分自动 AI 挖掘隐藏习语**
+  - 切入静态习语较少的片段时，自动由本机模型挖掘本段隐藏习语、动词短语和口语黑话并缓存展示。
+- **自由词本分类 + 语境挖空 SRS 闪卡复习**
+  - 词本分类完全自定义不设上限，支持完整 JSON 备份与恢复；复习闪卡直接关联原视频真实原句与原声跳转。
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- [Bun](https://bun.sh)（`>= 1.1`）
+- *（可选，用于 YouTube 一键导入）* Python 3 + `yt-dlp`（`brew install yt-dlp` 或 `pip install yt-dlp`）
+- *（可选，用于本地 AI 助教）* [Ollama](https://ollama.com)
+
+### 1. 安装并启动
+
+```bash
+git clone https://github.com/martinx/echolab.git
+cd echolab
+bun install
+bun run dev
+```
+
+使用 Chrome / Edge / Arc / Brave 打开 **`http://localhost:5175`**（支持完整麦克风录音与语音识别）。
+
+### 2. 配置本机 Ollama 模型（零费用、完全本地隐私）
+
+```bash
+# 中英双语精讲首选（约 6 GB 内存，速度快、质量高）
+ollama pull qwen3.5:9b
+
+# 纯英文母语语感 / Native Rewrite 首选（约 8 GB 内存）
+ollama pull gemma3:12b
+```
+
+打开页面右上角 **设置（`,`）→ AI 模型**，点击 **「检测本机模型并测试连通」** 即可自动识别并切换模型；也支持在同一面板中填入 DeepSeek / OpenAI / Gemini 等任意 OpenAI 兼容云端 API。
+
+> **针对 Qwen3 / Qwen3.5 模型的内置优化**：本地网关会自动通过 Ollama 原生 `/api/chat` + `think: false` 关闭多余推理耗时，保证结构化精讲 1–3 秒快速返回。
+
+---
+
+## 快捷键一览
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Space` | 播放 / 暂停 |
+| `R` | 重播当前句 |
+| `L` | 开关单句循环 |
+| `M` | 开关盲听字幕遮罩 |
+| `V` | 开始 / 停止录音 |
+| `←` / `→` | 上一句 / 下一句 |
+| `⌘K` / `Ctrl+K` | 打开视频库 & 一键导入 YouTube |
+| `,` | 打开全局系统设置 |
+
+---
+
+## 隐私与开源协议
+
+- 所有词本、复习进度、AI 缓存及可选 API Key 均只保存在本机浏览器 `localStorage` 与本地目录中，无任何数据上报；仓库内不包含任何第三方受版权保护的完整播客字幕。
+- 本项目基于 [MIT License](./LICENSE) 开源。

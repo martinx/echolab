@@ -1,0 +1,917 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  BookmarkCheck,
+  BookmarkPlus,
+  BookOpenText,
+  Bot,
+  Check,
+  ExternalLink,
+  Languages,
+  ListVideo,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react'
+import type {
+  AiTermAnalysis,
+  AppSettings,
+  CustomWordGroup,
+  DictionaryLookupResult,
+  ExpressionCategory,
+  ExpressionItem,
+  ExpressionOccurrence,
+  Segment,
+  WordbookEntry,
+} from '../types'
+import {
+  analyzeTermWithAi,
+  getCachedTermAnalysis,
+  saveCachedTermAnalysis,
+} from '../utils/aiClient'
+import {
+  analyzeWordStructure,
+  extractTranscriptCollocations,
+  findRelatedIdiomsAndPhrases,
+} from '../utils/dictionary'
+
+export interface InspectedTerm {
+  term: string
+  category?: ExpressionCategory
+  zh: string
+  en: string
+  phonetic: string
+  audioUrl: string
+  occurrences: ExpressionOccurrence[]
+  lookupLoading?: boolean
+  dictionary?: DictionaryLookupResult | null
+}
+
+type InspectorTab = 'contexts' | 'ai' | 'meanings' | 'idioms' | 'notes'
+
+const POS_ZH: Record<string, string> = {
+  noun: '名词 n.',
+  verb: '动词 v.',
+  adjective: '形容词 adj.',
+  adverb: '副词 adv.',
+  preposition: '介词 prep.',
+  conjunction: '连词 conj.',
+  pronoun: '代词 pron.',
+  interjection: '感叹词 int.',
+}
+
+interface Props {
+  inspected: InspectedTerm | null
+  settings: AppSettings
+  videoId: string
+  videoTitle: string
+  activeSegment: Segment | null
+  surroundingContext: string
+  categoryMeta: Record<ExpressionCategory, { label: string; cls: string }>
+  savedEntry: WordbookEntry | null
+  wordGroups: CustomWordGroup[]
+  videoExpressions: ExpressionItem[]
+  noteInput: string
+  saveGroup: string
+  savedToast: string | null
+  onChangeNote: (val: string) => void
+  onChangeSaveGroup: (groupId: string) => void
+  onAddGroup: (label: string) => void
+  onSaveToWordbook: () => void
+  onRemoveFromWordbook: (entryId: string) => void
+  onJumpToSegment: (segId: string) => void
+  onInspectTerm: (term: string) => void
+  onInspectExpression: (expr: ExpressionItem) => void
+  onRetryLookup: (term: string) => void
+  onOpenSettings: () => void
+}
+
+function speakText(text: string, audioUrl?: string) {
+  if (audioUrl) {
+    const audio = new Audio(audioUrl)
+    audio.play().catch(() => speakWithTts(text))
+    return
+  }
+  speakWithTts(text)
+}
+
+function speakWithTts(text: string) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+  try {
+    window.speechSynthesis.cancel()
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = 'en-US'
+    u.rate = 0.95
+    window.speechSynthesis.speak(u)
+  } catch {
+    // ignore
+  }
+}
+
+function highlightTermInSentence(text: string, term: string) {
+  const clean = term.trim()
+  if (!clean) return text
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const rx = new RegExp(`(${escaped})`, 'gi')
+  const parts = text.split(rx)
+  if (parts.length <= 1) return text
+  return parts.map((part, idx) =>
+    part.toLowerCase() === clean.toLowerCase() ? (
+      <mark key={idx} className="occ-hl">
+        {part}
+      </mark>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  )
+}
+
+export function InspectorPanel({
+  inspected,
+  settings,
+  videoId,
+  videoTitle,
+  activeSegment,
+  surroundingContext,
+  categoryMeta,
+  savedEntry,
+  wordGroups,
+  videoExpressions,
+  noteInput,
+  saveGroup,
+  savedToast,
+  onChangeNote,
+  onChangeSaveGroup,
+  onAddGroup,
+  onSaveToWordbook,
+  onRemoveFromWordbook,
+  onJumpToSegment,
+  onInspectTerm,
+  onInspectExpression,
+  onRetryLookup,
+  onOpenSettings,
+}: Props) {
+  const [activeTab, setActiveTab] = useState<InspectorTab>('contexts')
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [aiAnalysis, setAiAnalysis] = useState<AiTermAnalysis | null>(null)
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiError, setAiError] = useState<string | null>(null)
+
+  // Close maintenance drawer whenever inspected term changes
+  useEffect(() => {
+    setEditorOpen(false)
+  }, [inspected?.term])
+
+  // Choose the best reference sentence containing the inspected term
+  const contextSentenceObj = useMemo(() => {
+    if (!inspected) return { segId: '', text: '' }
+    const termLow = inspected.term.toLowerCase()
+    if (activeSegment && activeSegment.text.toLowerCase().includes(termLow)) {
+      return { segId: activeSegment.id, text: activeSegment.text }
+    }
+    const firstOcc = inspected.occurrences[0]
+    if (firstOcc) return { segId: firstOcc.segId, text: firstOcc.text }
+    return { segId: activeSegment?.id || 'global', text: activeSegment?.text || inspected.term }
+  }, [inspected, activeSegment])
+
+  const runAiExplain = useCallback(
+    async (forceRefresh = false) => {
+      if (!inspected || !settings.aiEnabled) return
+      const segId = contextSentenceObj.segId || 'global'
+      const langMode = settings.aiLanguageMode || 'bilingual'
+      if (!forceRefresh) {
+        const cached = getCachedTermAnalysis(videoId, segId, inspected.term, langMode)
+        if (cached) {
+          setAiAnalysis(cached)
+          setAiError(null)
+          return
+        }
+      }
+      setAiLoading(true)
+      setAiError(null)
+      try {
+        const res = await analyzeTermWithAi({
+          settings,
+          videoTitle,
+          term: inspected.term,
+          sentence: contextSentenceObj.text || inspected.term,
+          surroundingContext,
+        })
+        saveCachedTermAnalysis(videoId, segId, inspected.term, res, langMode)
+        setAiAnalysis(res)
+      } catch (e) {
+        setAiError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setAiLoading(false)
+      }
+    },
+    [inspected, settings, videoId, videoTitle, contextSentenceObj, surroundingContext]
+  )
+
+  // Load cached AI analysis immediately when term changes; auto-trigger if user is on AI tab
+  useEffect(() => {
+    if (!inspected) {
+      setAiAnalysis(null)
+      setAiError(null)
+      return
+    }
+    const segId = contextSentenceObj.segId || 'global'
+    const langMode = settings.aiLanguageMode || 'bilingual'
+    const cached = getCachedTermAnalysis(videoId, segId, inspected.term, langMode)
+    setAiAnalysis(cached)
+    setAiError(null)
+    if (activeTab === 'ai' && !cached && settings.aiEnabled) {
+      void runAiExplain(false)
+    }
+  }, [
+    inspected?.term,
+    contextSentenceObj.segId,
+    videoId,
+    activeTab,
+    settings.aiEnabled,
+    settings.aiLanguageMode,
+    runAiExplain,
+  ])
+
+  const collocations = useMemo(
+    () => (inspected ? extractTranscriptCollocations(inspected.term, inspected.occurrences) : []),
+    [inspected]
+  )
+
+  const relatedIdioms = useMemo(
+    () => (inspected ? findRelatedIdiomsAndPhrases(inspected.term, videoExpressions) : []),
+    [inspected, videoExpressions]
+  )
+
+  const structure = useMemo(
+    () => (inspected ? analyzeWordStructure(inspected.term) : null),
+    [inspected]
+  )
+
+  const savedGroupObj = useMemo(
+    () => (savedEntry ? wordGroups.find((g) => g.id === savedEntry.group) ?? null : null),
+    [savedEntry, wordGroups]
+  )
+
+  const totalMeaningCount = useMemo(() => {
+    const ms = inspected?.dictionary?.meanings || []
+    return ms.reduce((acc, m) => acc + m.definitions.length, 0)
+  }, [inspected?.dictionary])
+
+  const idiomBadgeCount =
+    relatedIdioms.length +
+    collocations.length +
+    (inspected?.dictionary?.synonyms?.length || 0)
+
+  return (
+    <div className="panel-card inspector-card">
+      <div className="panel-header-row">
+        <span className="panel-title">
+          <Sparkles size={14} className="inline-icon" /> 划词 / 习语解析与词本
+        </span>
+        {inspected && (
+          <span
+            className={`tag-mini ${
+              inspected.category ? categoryMeta[inspected.category].cls : 'cat-phrasal'
+            }`}
+          >
+            {inspected.category ? categoryMeta[inspected.category].label : '点词查释'} · 全片{' '}
+            {inspected.occurrences.length} 处
+          </span>
+        )}
+      </div>
+
+      {!inspected ? (
+        <p className="muted">
+          点击当前句下方的任意单词按钮即可一键入本并查音标；也可以在字幕里拖选多词短语或点击高亮习语。
+        </p>
+      ) : (
+        <>
+          {/* Compact Term Header with Inline Small Action Icons */}
+          <div className="expr-summary-block">
+            <div className="expr-title-row">
+              <div className="expr-title-inline">
+                <span className="expr-detail-term">{inspected.term}</span>
+
+                <button
+                  type="button"
+                  className="term-mini-icon"
+                  title="朗读发音"
+                  onClick={() => speakText(inspected.term, inspected.audioUrl)}
+                >
+                  <Volume2 size={14} />
+                </button>
+
+                <button
+                  type="button"
+                  className={`term-mini-icon ${savedEntry ? 'saved' : ''} ${
+                    editorOpen ? 'active' : ''
+                  }`}
+                  title={
+                    savedEntry
+                      ? `已收录在「${savedGroupObj?.label || '词本'}」，点击编辑备注/分类`
+                      : '加入词本 / 编辑备注与分类'
+                  }
+                  onClick={() => setEditorOpen((v) => !v)}
+                >
+                  {savedEntry ? <BookmarkCheck size={14} /> : <BookmarkPlus size={14} />}
+                </button>
+
+                {savedGroupObj && (
+                  <button
+                    type="button"
+                    className="saved-group-chip"
+                    onClick={() => setEditorOpen((v) => !v)}
+                    title="点击修改词本备注或调整分类"
+                  >
+                    <span className="pill-dot" style={{ background: savedGroupObj.color }} />
+                    {savedGroupObj.label}
+                  </button>
+                )}
+              </div>
+
+              {inspected.phonetic && <span className="expr-phonetic">{inspected.phonetic}</span>}
+            </div>
+
+            {inspected.zh && <div className="expr-detail-zh">{inspected.zh}</div>}
+            {inspected.en && <div className="expr-detail-en-compact">{inspected.en}</div>}
+          </div>
+
+          {/* Collapsible Wordbook Maintenance Drawer (hidden by default) */}
+          {editorOpen && (
+            <div className="wb-editor-drawer">
+              <div className="wb-editor-head">
+                <span>维护词本备注与分类</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setEditorOpen(false)}
+                  title="收起"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <input
+                placeholder="补充中文备注 / 记忆点（可直接编辑）"
+                value={noteInput}
+                onChange={(e) => onChangeNote(e.target.value)}
+              />
+              <div className="save-row">
+                <select
+                  className="mini-select"
+                  value={saveGroup}
+                  onChange={(e) => onChangeSaveGroup(e.target.value)}
+                >
+                  {wordGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  title="新建自定义分类"
+                  onClick={() => {
+                    const name = window.prompt('输入新的词本分类名称（如：系统设计高频）：')
+                    if (name && name.trim()) onAddGroup(name.trim())
+                  }}
+                >
+                  <Plus size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-grow"
+                  onClick={() => {
+                    onSaveToWordbook()
+                    setEditorOpen(false)
+                  }}
+                >
+                  <Check size={14} /> {savedEntry ? '更新词条' : '加入词本'}
+                </button>
+                {savedEntry && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="从词本移出"
+                    onClick={() => {
+                      onRemoveFromWordbook(savedEntry.id)
+                      setEditorOpen(false)
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {savedToast && <div className="toast-ok">{savedToast}</div>}
+
+          {/* 5-Tab Learning Switcher */}
+          <div className="inspector-tabs">
+            <button
+              type="button"
+              className={activeTab === 'contexts' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => setActiveTab('contexts')}
+              title="全片出现语境"
+            >
+              <ListVideo size={11} /> 语境({inspected.occurrences.length})
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'ai' ? 'ins-tab ins-tab-ai active' : 'ins-tab ins-tab-ai'}
+              onClick={() => setActiveTab('ai')}
+              title={`本机 AI 模型 (${settings.aiModel}) 结合原句深度精讲`}
+            >
+              <Bot size={11} /> AI精讲
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'meanings' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => setActiveTab('meanings')}
+              title="全词性词典释义"
+            >
+              <BookOpenText size={11} /> 释义{totalMeaningCount > 0 ? `(${totalMeaningCount})` : ''}
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'idioms' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => setActiveTab('idioms')}
+              title="相关习语、搭配与近反义词"
+            >
+              <Sparkles size={11} /> 习语{idiomBadgeCount > 0 ? `(${idiomBadgeCount})` : ''}
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'notes' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => setActiveTab('notes')}
+              title="词形、连读提示与外部词典"
+            >
+              <Languages size={11} /> 听辨
+            </button>
+          </div>
+
+          {/* TAB 1: Full-Video Context Occurrences */}
+          {activeTab === 'contexts' && (
+            <div className="inspector-tab-body">
+              <div className="occ-list">
+                {inspected.occurrences.slice(0, 50).map((occ, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className="occ-item"
+                    onClick={() => onJumpToSegment(occ.segId)}
+                  >
+                    <div className="occ-meta">
+                      <span>▶ {occ.ts}</span>
+                      <span>{occ.speaker}</span>
+                    </div>
+                    <div className="occ-text">
+                      {highlightTermInSentence(occ.text, inspected.term)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: Local / Cloud LLM Context Deep-Dive */}
+          {activeTab === 'ai' && (
+            <div className="inspector-tab-body inspector-scroll">
+              <div className="ai-bar-meta">
+                <span className="ai-model-pill">
+                  <Bot size={12} /> {aiAnalysis?.model || settings.aiModel}
+                  {aiAnalysis ? ' · 已缓存' : ''}
+                </span>
+                <div className="ai-bar-actions">
+                  <button
+                    type="button"
+                    className="tiny-action-btn"
+                    disabled={aiLoading || !settings.aiEnabled}
+                    onClick={() => void runAiExplain(true)}
+                    title="让本地模型结合当前原句重新生成精讲"
+                  >
+                    {aiLoading ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
+                    重讲
+                  </button>
+                  <button
+                    type="button"
+                    className="tiny-action-btn"
+                    onClick={onOpenSettings}
+                    title="切换本地 Ollama 模型或云端 API"
+                  >
+                    模型设置
+                  </button>
+                </div>
+              </div>
+
+              {contextSentenceObj.text && (
+                <div className="ai-quote-box">
+                  <div className="ai-quote-label">分析所基于的当前原句：</div>
+                  <div className="ai-quote-text">
+                    {highlightTermInSentence(contextSentenceObj.text, inspected.term)}
+                  </div>
+                </div>
+              )}
+
+              {!settings.aiEnabled ? (
+                <div className="empty-sense-box">
+                  <p className="muted-sm">AI 语境助教当前已关闭，可在「设置 → AI 模型」中重新开启。</p>
+                  <button type="button" className="btn btn-primary" onClick={onOpenSettings}>
+                    前往开启 AI 模型
+                  </button>
+                </div>
+              ) : aiLoading ? (
+                <div className="ai-loading-card">
+                  <Loader2 size={16} className="spin" />
+                  <div>
+                    <div>本机 {settings.aiModel} 正在结合原句精讲「{inspected.term}」...</div>
+                    <div className="muted-sm">首次生成约 2–6 秒，完成后自动缓存下次秒开</div>
+                  </div>
+                </div>
+              ) : aiError ? (
+                <div className="empty-sense-box">
+                  <div className="error-banner" style={{ marginTop: 0, width: '100%' }}>
+                    {aiError}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => void runAiExplain(true)}
+                  >
+                    <RefreshCw size={12} /> 重试生成
+                  </button>
+                </div>
+              ) : aiAnalysis ? (
+                <>
+                  <div className="sense-card sense-card-ai">
+                    <div className="sense-card-label">本句地道语义</div>
+                    <div className="sense-zh">{aiAnalysis.contextMeaningZh}</div>
+                  </div>
+
+                  {aiAnalysis.coreMetaphorBridge && (
+                    <div className="sense-card">
+                      <div className="ai-sub-label">英文画面联想桥梁（告别中译英）</div>
+                      <div className="ai-body-text">{aiAnalysis.coreMetaphorBridge}</div>
+                    </div>
+                  )}
+
+                  {aiAnalysis.nuanceAndUsage && (
+                    <div className="sense-card">
+                      <div className="ai-sub-label">母语语气与工程用法</div>
+                      <div className="ai-body-text">{aiAnalysis.nuanceAndUsage}</div>
+                    </div>
+                  )}
+
+                  {aiAnalysis.sentenceIdioms.length > 0 && (
+                    <div className="sub-section">
+                      <div className="sub-section-title">本句顺带拆解（习语 / 口语 / 连读）</div>
+                      <div className="idiom-cards">
+                        {aiAnalysis.sentenceIdioms.map((item, idx) => (
+                          <div key={idx} className="idiom-mini-card">
+                            <div className="idiom-mini-top">
+                              <button
+                                type="button"
+                                className="inline-term-link"
+                                onClick={() => onInspectTerm(item.phrase)}
+                              >
+                                {item.phrase}
+                              </button>
+                              <button
+                                type="button"
+                                className="tiny-speak-btn"
+                                title="朗读"
+                                onClick={() => speakWithTts(item.phrase)}
+                              >
+                                <Volume2 size={11} />
+                              </button>
+                            </div>
+                            <div className="idiom-mini-zh">{item.meaningZh}</div>
+                            {item.tip && <div className="idiom-mini-en">{item.tip}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {aiAnalysis.nativeAlternatives.length > 0 && (
+                    <div className="sub-section">
+                      <div className="sub-section-title">同场景地道替换表达（点喇叭跟读）</div>
+                      <div className="idiom-cards">
+                        {aiAnalysis.nativeAlternatives.map((alt, idx) => (
+                          <div key={idx} className="idiom-mini-card">
+                            <div className="idiom-mini-top">
+                              <span className="ai-alt-en">{alt.en}</span>
+                              <button
+                                type="button"
+                                className="tiny-speak-btn"
+                                title="朗读地道表达"
+                                onClick={() => speakWithTts(alt.en)}
+                              >
+                                <Volume2 size={11} />
+                              </button>
+                            </div>
+                            {alt.zh && <div className="idiom-mini-en">{alt.zh}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="empty-sense-box">
+                  <p className="muted-sm">点击下方按钮，调用本机 {settings.aiModel} 结合原句精讲此词。</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void runAiExplain(false)}
+                  >
+                    <Bot size={14} /> 开始 AI 语境精讲
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: Multi-POS Semantic Definitions & Examples */}
+          {activeTab === 'meanings' && (
+            <div className="inspector-tab-body inspector-scroll">
+              {(inspected.zh || inspected.en) && (
+                <div className="sense-card sense-card-highlight">
+                  <div className="sense-card-label">本片 / 工程语境核心义</div>
+                  {inspected.zh && <div className="sense-zh">{inspected.zh}</div>}
+                  {inspected.en && <div className="sense-en">{inspected.en}</div>}
+                </div>
+              )}
+
+              {inspected.lookupLoading ? (
+                <div className="muted-sm">正在拉取全词性释义与原版例句...</div>
+              ) : inspected.dictionary && inspected.dictionary.meanings.length > 0 ? (
+                <>
+                  {inspected.dictionary.queriedHeadword && (
+                    <div className="headword-banner">
+                      短语核心词 <strong>{inspected.dictionary.queriedHeadword}</strong> 的全词性语义参考：
+                    </div>
+                  )}
+                  {inspected.dictionary.meanings.map((m) => (
+                    <div key={m.partOfSpeech} className="pos-section">
+                      <div className="pos-badge">
+                        {POS_ZH[m.partOfSpeech] || m.partOfSpeech}
+                      </div>
+                      <ol className="def-list">
+                        {m.definitions.slice(0, 6).map((d, idx) => (
+                          <li key={idx} className="def-item">
+                            <div className="def-text">{d.definition}</div>
+                            {d.example && (
+                              <div className="def-example">
+                                <span>“{d.example}”</span>
+                                <button
+                                  type="button"
+                                  className="tiny-speak-btn"
+                                  title="朗读例句"
+                                  onClick={() => speakWithTts(d.example!)}
+                                >
+                                  <Volume2 size={11} />
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <div className="empty-sense-box">
+                  <p className="muted-sm">暂未拉取到英英全词性词典数据（可能处于离线状态或该词为专有缩写）。</p>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => onRetryLookup(inspected.term)}
+                  >
+                    <RefreshCw size={12} /> 重新查询词典
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: Idioms, Video Collocations, Synonyms & Antonyms */}
+          {activeTab === 'idioms' && (
+            <div className="inspector-tab-body inspector-scroll">
+              <div className="sub-section">
+                <div className="sub-section-title">高频习语与工程固定搭配</div>
+                {relatedIdioms.length > 0 ? (
+                  <div className="idiom-cards">
+                    {relatedIdioms.map((item) => (
+                      <div
+                        key={item.term}
+                        className={`idiom-mini-card ${item.expr ? 'clickable' : ''}`}
+                        onClick={() => {
+                          if (item.expr) onInspectExpression(item.expr)
+                        }}
+                      >
+                        <div className="idiom-mini-top">
+                          <strong>{item.term}</strong>
+                          <div className="idiom-mini-right">
+                            <span
+                              className={`tag-mini ${
+                                item.source === 'video' ? 'cat-tech' : 'cat-idiom'
+                              }`}
+                            >
+                              {item.source === 'video' ? '本片出现' : '拓展习语'}
+                            </span>
+                            <button
+                              type="button"
+                              className="tiny-speak-btn"
+                              title="朗读短语"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                speakWithTts(item.term)
+                              }}
+                            >
+                              <Volume2 size={11} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="idiom-mini-zh">{item.zh}</div>
+                        <div className="idiom-mini-en">{item.en}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="muted-sm">当前词暂无额外拓展习语，可看下方本片真实高频搭配与近义词。</div>
+                )}
+              </div>
+
+              {collocations.length > 0 && (
+                <div className="sub-section">
+                  <div className="sub-section-title">本片真实高频搭配（按语块记忆）</div>
+                  <div className="chip-cloud">
+                    {collocations.map((c) => (
+                      <button
+                        key={c.phrase}
+                        type="button"
+                        className="colloc-chip"
+                        title="点击朗读这个搭配"
+                        onClick={() => speakWithTts(c.phrase)}
+                      >
+                        <Volume2 size={11} />
+                        <span>{c.phrase}</span>
+                        {c.count > 1 && <span className="chip-count">×{c.count}</span>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {inspected.dictionary && inspected.dictionary.synonyms.length > 0 && (
+                <div className="sub-section">
+                  <div className="sub-section-title">近义词集群（点击切换查释）</div>
+                  <div className="chip-cloud">
+                    {inspected.dictionary.synonyms.map((syn) => (
+                      <button
+                        key={syn}
+                        type="button"
+                        className="syn-chip"
+                        onClick={() => onInspectTerm(syn)}
+                      >
+                        {syn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {inspected.dictionary && inspected.dictionary.antonyms.length > 0 && (
+                <div className="sub-section">
+                  <div className="sub-section-title">反义词对比</div>
+                  <div className="chip-cloud">
+                    {inspected.dictionary.antonyms.map((ant) => (
+                      <button
+                        key={ant}
+                        type="button"
+                        className="ant-chip"
+                        onClick={() => onInspectTerm(ant)}
+                      >
+                        {ant}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: Morphology, Pronunciation & Deep External References */}
+          {activeTab === 'notes' && structure && (
+            <div className="inspector-tab-body inspector-scroll">
+              {/* Phonetics & Accents */}
+              <div className="sub-section">
+                <div className="sub-section-title">音标与多口音发音</div>
+                <div className="phonetic-list">
+                  {inspected.dictionary && inspected.dictionary.phonetics.length > 0 ? (
+                    inspected.dictionary.phonetics.map((ph, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="phonetic-pill"
+                        onClick={() => speakText(inspected.term, ph.audio || undefined)}
+                      >
+                        <Volume2 size={12} />
+                        {ph.accentLabel && <span className="ph-accent">{ph.accentLabel}</span>}
+                        <span>{ph.text || inspected.term}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <button
+                      type="button"
+                      className="phonetic-pill"
+                      onClick={() => speakText(inspected.term, inspected.audioUrl || undefined)}
+                    >
+                      <Volume2 size={12} />
+                      <span>{inspected.phonetic || inspected.term}（朗读）</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Morphology / Word Roots */}
+              {(structure.prefixes.length > 0 || structure.suffixes.length > 0) && (
+                <div className="sub-section">
+                  <div className="sub-section-title">词形与词缀拆解</div>
+                  <div className="affix-list">
+                    {structure.prefixes.map((p) => (
+                      <div key={p.affix} className="affix-row">
+                        <span className="affix-tag">{p.affix}</span>
+                        <span>{p.meaning}</span>
+                      </div>
+                    ))}
+                    {structure.suffixes.map((s) => (
+                      <div key={s.affix} className="affix-row">
+                        <span className="affix-tag">{s.affix}</span>
+                        <span>{s.meaning}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Linking & Listening Tips */}
+              <div className="sub-section">
+                <div className="sub-section-title">母语连读与听辨要点</div>
+                <ul className="note-bullets">
+                  {structure.linkingTips.map((tip, i) => (
+                    <li key={`l-${i}`}>{tip}</li>
+                  ))}
+                  {structure.usageTips.map((tip, i) => (
+                    <li key={`u-${i}`}>{tip}</li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* External Deep Lookup Links */}
+              <div className="sub-section">
+                <div className="sub-section-title">深度外链（真人原声 / 词源 / 剑桥双解）</div>
+                <div className="ext-links-grid">
+                  <a
+                    className="ext-link-btn"
+                    href={`https://youglish.com/pronounce/${encodeURIComponent(inspected.term)}/english/us`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    YouGlish 美音原声 <ExternalLink size={11} />
+                  </a>
+                  <a
+                    className="ext-link-btn"
+                    href={`https://dictionary.cambridge.org/dictionary/english-chinese-simplified/${encodeURIComponent(
+                      inspected.term.toLowerCase().replace(/\s+/g, '-')
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    剑桥英汉双解 <ExternalLink size={11} />
+                  </a>
+                  <a
+                    className="ext-link-btn"
+                    href={`https://www.etymonline.com/search?q=${encodeURIComponent(
+                      inspected.term.split(/\s+/)[0]
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Etymonline 词源 <ExternalLink size={11} />
+                  </a>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
