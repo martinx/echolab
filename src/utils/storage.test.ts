@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import type { VideoDataset, VideoMeta } from '../types'
 import {
   DEFAULT_SETTINGS,
+  resolveNextActiveVideoAfterDelete,
   sanitizeSettingsForBackup,
   saveCustomVideo,
   saveWordbook,
@@ -117,5 +118,27 @@ describe('storage durability & backup sanitization (P0-02, P0-03)', () => {
     const wbRes = saveWordbook([])
     expect(wbRes.ok).toBe(false)
     expect(wbRes.quotaExceeded).toBe(true)
+  })
+
+  it('resolveNextActiveVideoAfterDelete switches cleanly only when active video is removed', () => {
+    const v1: VideoMeta = {
+      id: 'vidA',
+      youtubeId: 'vidA',
+      title: 'A',
+      speakers: 'S',
+      accent: 'US',
+      durationTs: '01:00',
+      sliceCount: 1,
+      segmentCount: 1,
+      expressionCount: 0,
+      tags: [],
+    }
+    const v2: VideoMeta = { ...v1, id: 'vidB', youtubeId: 'vidB', title: 'B' }
+    // Deleting non-active video preserves current active video
+    expect(resolveNextActiveVideoAfterDelete([v1], 'vidA', 'vidB')).toBe('vidA')
+    // Deleting active video falls back to next remaining video
+    expect(resolveNextActiveVideoAfterDelete([v2], 'vidA', 'vidA')).toBe('vidB')
+    // Deleting last video returns empty string
+    expect(resolveNextActiveVideoAfterDelete([], 'vidA', 'vidA')).toBe('')
   })
 })

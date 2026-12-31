@@ -2621,3 +2621,22 @@ button {
   font-weight: 600;
   background: rgba(15, 23, 42, 0.6);
 }
+
+.lib-delete-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-danger {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fda4af;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.3);
+  color: #ffe4e6;
+}

@@ -439,3 +439,16 @@ export function deleteCustomVideo(videoId: string): CustomVideoWriteResult {
   }
   return { ok: true, videos: next }
 }
+
+/**
+ * Determine the next active video ID after deleting a video from the library.
+ * Keeps the current video if another video was deleted; otherwise picks the first remaining video.
+ */
+export function resolveNextActiveVideoAfterDelete(
+  remaining: VideoMeta[],
+  currentActiveId: string,
+  deletedId: string
+): string {
+  if (currentActiveId !== deletedId) return currentActiveId
+  return remaining[0]?.id || ''
+}

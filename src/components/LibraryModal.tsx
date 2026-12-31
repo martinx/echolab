@@ -31,7 +31,7 @@ interface Props {
     meta: VideoMeta,
     dataset: VideoDataset
   ) => { ok: boolean; error?: string }
-  onDeleteCustomVideo: (videoId: string) => void
+  onDeleteVideo: (videoId: string) => Promise<{ ok: boolean; error?: string }>
   onUpdateVideoMeta: (
     videoId: string,
     patch: { title: string; speakers: string; accent: string; tags: string[] }
@@ -56,7 +56,7 @@ export function LibraryModal({
   onSelectVideo,
   onAutoImportedVideo,
   onImportCustomVideo,
-  onDeleteCustomVideo,
+  onDeleteVideo,
   onUpdateVideoMeta,
 }: Props) {
   const [mode, setMode] = useState<'browse' | 'import'>('browse')
@@ -73,6 +73,9 @@ export function LibraryModal({
   const [editTags, setEditTags] = useState('')
   const [editSaving, setEditSaving] = useState(false)
   const [editErr, setEditErr] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteErr, setDeleteErr] = useState<string | null>(null)
 
   // One-input automatic import
   const [urlInput, setUrlInput] = useState('')
@@ -364,7 +367,7 @@ export function LibraryModal({
                       key={v.id}
                       className={`lib-card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
                       onClick={() => {
-                        if (isEditing) return
+                        if (isEditing || confirmDeleteId === v.id) return
                         onSelectVideo(v.id)
                         onClose()
                       }}
@@ -485,21 +488,76 @@ export function LibraryModal({
                                 >
                                   <Pencil size={13} />
                                 </button>
-                                {v.isCustom && (
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    title="移除本地导入视频"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      onDeleteCustomVideo(v.id)
-                                    }}
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
+                                {v.id !== 'demo-welcome' && (
+                                  confirmDeleteId === v.id ? (
+                                    <div
+                                      className="lib-delete-confirm"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger"
+                                        disabled={deleteBusy}
+                                        onClick={async () => {
+                                          setDeleteBusy(true)
+                                          setDeleteErr(null)
+                                          try {
+                                            const res = await onDeleteVideo(v.id)
+                                            if (!res.ok) {
+                                              setDeleteErr(res.error || '删除失败，请重试。')
+                                              return
+                                            }
+                                            setConfirmDeleteId(null)
+                                          } finally {
+                                            setDeleteBusy(false)
+                                          }
+                                        }}
+                                      >
+                                        {deleteBusy ? (
+                                          <Loader2 size={12} className="spin" />
+                                        ) : (
+                                          <Trash2 size={12} />
+                                        )}
+                                        确认删除
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost"
+                                        disabled={deleteBusy}
+                                        onClick={() => {
+                                          setConfirmDeleteId(null)
+                                          setDeleteErr(null)
+                                        }}
+                                      >
+                                        取消
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      title="删除此视频及本地字幕数据（词本不受影响）"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setDeleteErr(null)
+                                        setConfirmDeleteId(v.id)
+                                      }}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )
                                 )}
                               </div>
                             </div>
+                            {confirmDeleteId === v.id && deleteErr && (
+                              <div
+                                className="error-banner"
+                                style={{ marginTop: 4, marginBottom: 4 }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {deleteErr}
+                              </div>
+                            )}
                             <div className="lib-meta">
                               <span>{v.speakers}</span> · <span>{v.accent}</span> ·{' '}
                               <span>{v.durationTs}</span>

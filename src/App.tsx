@@ -73,6 +73,7 @@ import {
   loadSettings,
   loadWordbook,
   loadWordGroups,
+  resolveNextActiveVideoAfterDelete,
   saveCompletedSlices,
   saveCustomVideo,
   saveSettings,
@@ -1091,12 +1092,71 @@ export function App() {
     return { ok: true }
   }
 
-  function handleDeleteCustomVideo(videoId: string) {
-    const res = deleteCustomVideo(videoId)
-    setCustomVideos(res.videos)
-    if (!res.ok && res.error) setStorageError(res.error)
-    if (activeVideoId === videoId && builtinVideos[0]) {
-      setActiveVideoId(builtinVideos[0].id)
+  async function handleDeleteVideo(videoId: string): Promise<{ ok: boolean; error?: string }> {
+    const isCustom = customVideos.some((v) => v.id === videoId)
+    if (isCustom) {
+      const res = deleteCustomVideo(videoId)
+      setCustomVideos(res.videos)
+      if (!res.ok) {
+        if (res.error) setStorageError(res.error)
+        return { ok: false, error: res.error || '删除本地视频失败' }
+      }
+      const remaining = [...builtinVideos, ...res.videos]
+      const nextId = resolveNextActiveVideoAfterDelete(remaining, activeVideoId, videoId)
+      setActiveVideoId(nextId)
+      if (!nextId) setDataset(null)
+      setCompletedSlices((prev) => {
+        const next: Record<string, boolean> = {}
+        const prefix = `${videoId}:`
+        for (const [k, v] of Object.entries(prev)) {
+          if (!k.startsWith(prefix)) next[k] = v
+        }
+        return next
+      })
+      showToast('已从视频库删除该视频')
+      return { ok: true }
+    }
+
+    try {
+      const res = await fetch('/api/videos/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: videoId }),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean
+        videos?: VideoMeta[]
+        error?: string
+      }
+      if (!res.ok || !data.ok) {
+        return {
+          ok: false,
+          error: data.error || `删除失败（HTTP ${res.status}），请确认通过 bun run dev 启动本地服务。`,
+        }
+      }
+      const nextBuiltin = Array.isArray(data.videos)
+        ? data.videos
+        : builtinVideos.filter((v) => v.id !== videoId)
+      setBuiltinVideos(nextBuiltin)
+      const remaining = [...nextBuiltin, ...customVideos]
+      const nextId = resolveNextActiveVideoAfterDelete(remaining, activeVideoId, videoId)
+      setActiveVideoId(nextId)
+      if (!nextId) setDataset(null)
+      setCompletedSlices((prev) => {
+        const next: Record<string, boolean> = {}
+        const prefix = `${videoId}:`
+        for (const [k, v] of Object.entries(prev)) {
+          if (!k.startsWith(prefix)) next[k] = v
+        }
+        return next
+      })
+      showToast('已删除视频及本地字幕数据（已收录词本保留）')
+      return { ok: true }
+    } catch (err) {
+      return {
+        ok: false,
+        error: `网络错误，未能删除视频：${err instanceof Error ? err.message : String(err)}`,
+      }
     }
   }
 
@@ -1969,7 +2029,7 @@ export function App() {
         onSelectVideo={(id) => setActiveVideoId(id)}
         onAutoImportedVideo={handleAutoImportedVideo}
         onImportCustomVideo={handleImportCustomVideo}
-        onDeleteCustomVideo={handleDeleteCustomVideo}
+        onDeleteVideo={handleDeleteVideo}
         onUpdateVideoMeta={handleUpdateVideoMeta}
       />
 

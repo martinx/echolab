@@ -1156,6 +1156,70 @@ function localApiPlugin(): Plugin {
         }
       })
 
+      // 5b. Delete Video from Local Catalog & Dataset Files (/api/videos/delete)
+      server.middlewares.use('/api/videos/delete', async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+          return
+        }
+        try {
+          const payload = (await readJsonBody(req)) as { id?: string }
+          const id = String(payload.id || '').trim()
+          if (!/^[A-Za-z0-9_-]{2,64}$/.test(id)) {
+            sendJson(res, 400, { ok: false, error: '无效的视频 ID' })
+            return
+          }
+          if (id === 'demo-welcome') {
+            sendJson(res, 400, { ok: false, error: '内置 MIT 演练课程不支持删除' })
+            return
+          }
+
+          const outcome = await withCatalogWriteLock(() => {
+            const dataDir = path.resolve(process.cwd(), 'public/data')
+            const catPath = path.join(dataDir, 'videos.json')
+            const dsPath = path.resolve(dataDir, `${id}.json`)
+
+            if (!dsPath.startsWith(dataDir + path.sep)) {
+              throw new HttpError(400, '非法的视频文件路径')
+            }
+
+            let found = false
+            let remaining: Array<Record<string, unknown>> = []
+            if (fs.existsSync(catPath)) {
+              const cat = JSON.parse(fs.readFileSync(catPath, 'utf-8')) as {
+                videos?: Array<Record<string, unknown>>
+              }
+              if (Array.isArray(cat.videos)) {
+                found = cat.videos.some((v) => v.id === id)
+                remaining = cat.videos.filter((v) => v.id !== id)
+                if (found) {
+                  atomicWriteJsonFile(catPath, { ...cat, videos: remaining })
+                }
+              }
+            }
+
+            const hadDatasetFile = fs.existsSync(dsPath)
+            if (hadDatasetFile) {
+              fs.unlinkSync(dsPath)
+            }
+
+            if (!found && !hadDatasetFile) {
+              return null
+            }
+            return remaining
+          })
+
+          if (!outcome) {
+            sendJson(res, 404, { ok: false, error: `未找到要删除的视频：${id}` })
+            return
+          }
+          sendJson(res, 200, { ok: true, id, videos: outcome })
+        } catch (e) {
+          const status = e instanceof HttpError ? e.status : 500
+          sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(e) })
+        }
+      })
+
       // 6. Local Neural TTS Gateway (/api/tts) with provider-isolated cache, in-flight dedup & temp cleanup (P1-08, P1-09)
       server.middlewares.use('/api/tts', async (req, res) => {
         if (req.method !== 'POST') {
