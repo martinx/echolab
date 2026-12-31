@@ -132,13 +132,18 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       callbacksRef.current.onTimeUpdate?.(t)
 
       const range = rangeRef.current
-      if (range && state === window.YT?.PlayerState.PLAYING && t >= range.end) {
-        if (range.loop) {
-          p.seekTo(range.start, true)
-        } else {
+      if (range && state === window.YT?.PlayerState.PLAYING) {
+        // If the user manually scrubbed YouTube's timeline far outside the active range, release the range lock
+        if (t < range.start - 1.5 || t > range.end + 2.5) {
           rangeRef.current = null
-          p.pauseVideo()
-          callbacksRef.current.onRangeEnded?.()
+        } else if (t >= range.end) {
+          if (range.loop) {
+            p.seekTo(range.start, true)
+          } else {
+            rangeRef.current = null
+            p.pauseVideo()
+            callbacksRef.current.onRangeEnded?.()
+          }
         }
       }
     }, 150)

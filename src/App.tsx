@@ -51,6 +51,7 @@ import {
 } from './utils/aiClient'
 import { lookupEnglishWord } from './utils/dictionary'
 import { upsertDiscoveredExpressions } from './utils/lexicon'
+import { findSegmentAtTime } from './utils/syncTime'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
 import {
   applySrsRating,
@@ -191,6 +192,9 @@ export function App() {
 
   const playerRef = useRef<YouTubePlayerHandle | null>(null)
   const rangeEndCallbackRef = useRef<(() => void) | null>(null)
+  const lastPlayerTimeRef = useRef<number>(-1)
+  const seekGuardUntilRef = useRef<number>(0)
+  const segRowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
 
   const allVideos = useMemo(() => {
     const map = new Map<string, VideoMeta>()
@@ -239,6 +243,7 @@ export function App() {
   // Load active video dataset
   useEffect(() => {
     if (!activeVideoId) return
+    lastPlayerTimeRef.current = -1
     setLoading(true)
     const customDs = loadCustomVideoDataset(activeVideoId)
     const loader = customDs
@@ -707,6 +712,8 @@ export function App() {
   const playSegment = useCallback(
     (seg: Segment, onEnded?: () => void) => {
       setActiveSegId(seg.id)
+      lastPlayerTimeRef.current = seg.start
+      seekGuardUntilRef.current = Date.now() + 750
       rangeEndCallbackRef.current = onEnded ?? null
       const shouldLoop = onEnded ? false : loopSentence
       playerRef.current?.playRange(seg.start, seg.end, shouldLoop, playbackRate)
@@ -726,6 +733,8 @@ export function App() {
       const sl = effectiveSlices.find((s) => s.segmentIds.includes(segId))
       if (sl) setActiveSliceId(sl.id)
       setActiveSegId(segId)
+      lastPlayerTimeRef.current = seg.start
+      seekGuardUntilRef.current = Date.now() + 750
       rangeEndCallbackRef.current = null
       playerRef.current?.playRange(seg.start, seg.end, loopSentence, playbackRate)
     },
@@ -734,9 +743,53 @@ export function App() {
 
   const playFullSlice = useCallback(() => {
     if (!activeSlice) return
+    if (activeSlice.segmentIds[0]) setActiveSegId(activeSlice.segmentIds[0])
+    lastPlayerTimeRef.current = activeSlice.start
+    seekGuardUntilRef.current = Date.now() + 750
     rangeEndCallbackRef.current = null
     playerRef.current?.playRange(activeSlice.start, activeSlice.end, false, playbackRate)
   }, [activeSlice, playbackRate])
+
+  // Follow YouTube playback time & manual scrubber drags -> highlight + auto-scroll active subtitle
+  const handlePlayerTimeUpdate = useCallback(
+    (sec: number) => {
+      setCurrentTime(sec)
+      if (!dataset || !dataset.segments.length) return
+      if (Date.now() < seekGuardUntilRef.current) return
+
+      const prev = lastPlayerTimeRef.current
+      if (prev < 0) {
+        lastPlayerTimeRef.current = sec
+        return
+      }
+      const delta = Math.abs(sec - prev)
+      // Sync when actively playing, OR when the user manually scrubbed YouTube's timeline
+      if (delta < 0.12) return
+      lastPlayerTimeRef.current = sec
+      if (!isPlaying && delta < 0.8) return
+
+      const matched = findSegmentAtTime(dataset.segments, sec)
+      if (!matched) return
+
+      if (matched.id !== activeSegId) {
+        setActiveSegId(matched.id)
+        const targetSlice = effectiveSlices.find((sl) => sl.segmentIds.includes(matched.id))
+        if (targetSlice && targetSlice.id !== activeSlice?.id) {
+          setActiveSliceId(targetSlice.id)
+        }
+      }
+    },
+    [dataset, isPlaying, activeSegId, effectiveSlices, activeSlice?.id]
+  )
+
+  // Keep the highlighted subtitle scrolled comfortably into view when following playback
+  useEffect(() => {
+    if (!activeSegId) return
+    const el = segRowRefs.current.get(activeSegId)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [activeSegId])
 
   const stepSegment = useCallback(
     (delta: number) => {
@@ -1315,7 +1368,7 @@ export function App() {
                 ref={playerRef}
                 videoId={dataset.youtubeId}
                 playbackRate={playbackRate}
-                onTimeUpdate={setCurrentTime}
+                onTimeUpdate={handlePlayerTimeUpdate}
                 onPlayingChange={setIsPlaying}
                 onRangeEnded={() => {
                   const cb = rangeEndCallbackRef.current
@@ -1498,6 +1551,10 @@ export function App() {
                 return (
                   <div
                     key={seg.id}
+                    ref={(node) => {
+                      if (node) segRowRefs.current.set(seg.id, node)
+                      else segRowRefs.current.delete(seg.id)
+                    }}
                     className={`seg-row ${isActive ? 'active' : ''}`}
                     onClick={() => {
                       const sel = window.getSelection()?.toString().trim()
