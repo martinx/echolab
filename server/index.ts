@@ -13,6 +13,7 @@ import type {
 import { validateLexiconCandidate } from '../src/utils/lexiconValidator'
 import {
   buildDatasetFromCues,
+  buildSlicesFromSegments,
   parseTranscriptText,
   type LexiconMatchEntry,
   type StructuredCueInput,
@@ -720,6 +721,41 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         if (!pack) {
           return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
         }
+
+        // Enforce complete-only offline pack export: at least one AI profile must cover 100% of slices
+        const profiles = Object.values(pack.aiProfiles || {})
+        const totalSegments = pack.dataset.segments || []
+        let hasCompleteProfile = false
+        let bestMined = 0
+        let bestExpected = Math.max(1, pack.meta.sliceCount || pack.dataset.slices.length || 1)
+
+        for (const prof of profiles) {
+          const sliceSec = prof.summary.sliceSeconds || 120
+          const expected =
+            sliceSec === 120 && pack.dataset.slices.length > 0
+              ? pack.dataset.slices.length
+              : Math.max(1, buildSlicesFromSegments(totalSegments, sliceSec).length)
+          const mined = Object.keys(prof.sliceIdioms || {}).length
+          if (mined >= expected) {
+            hasCompleteProfile = true
+            break
+          }
+          if (mined > bestMined) {
+            bestMined = mined
+            bestExpected = expected
+          }
+        }
+
+        if (!hasCompleteProfile) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: `该视频的 AI 离线包尚未完全生成（当前进度 ${bestMined}/${bestExpected} 段），请先在左侧底部点击「预热全片」完成全部切分后再导出。`,
+            },
+            409
+          )
+        }
+
         return jsonResponse(pack, 200, {
           'Content-Disposition': `attachment; filename="${videoId}.echolab-pack.json"`,
         })

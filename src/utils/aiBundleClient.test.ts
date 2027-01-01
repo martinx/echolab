@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import type { VideoAiBundle } from '../types'
 import {
   acquireInteractiveAiSlot,
+  getVideoOfflinePackExportStatus,
   isInteractiveAiBusy,
   makeAiProfileMeta,
   resolveSentenceFromBundle,
   resolveTermFromBundle,
   subscribeInteractiveAiBusy,
+  waitForInteractiveAiIdle,
 } from './aiBundleClient'
 import { DEFAULT_SETTINGS } from './storage'
 
@@ -94,5 +96,83 @@ describe('aiBundleClient multi-model isolation, offline fallback & GPU preemptio
     expect(isInteractiveAiBusy()).toBe(false)
     expect(events).toEqual([true, false])
     unsub()
+  })
+
+  test('waitForInteractiveAiIdle resolves cleanly upon foreground GPU release without hanging', async () => {
+    const release = acquireInteractiveAiSlot()
+    expect(isInteractiveAiBusy()).toBe(true)
+
+    let resolved = false
+    const waitPromise = waitForInteractiveAiIdle(() => false, 10).then(() => {
+      resolved = true
+    })
+
+    await new Promise((r) => setTimeout(r, 25))
+    expect(resolved).toBe(false)
+
+    release()
+    await waitPromise
+    expect(resolved).toBe(true)
+    expect(isInteractiveAiBusy()).toBe(false)
+  })
+
+  test('getVideoOfflinePackExportStatus blocks empty or partial packs and allows only 100% completed profiles', () => {
+    // 0 profiles -> blocked
+    const empty = getVideoOfflinePackExportStatus({ sliceCount: 40, aiBundles: [] })
+    expect(empty.ready).toBe(false)
+    expect(empty.bestSlicesMined).toBe(0)
+    expect(empty.expectedSlices).toBe(40)
+
+    // Partial (1/40) -> blocked
+    const partial = getVideoOfflinePackExportStatus({
+      sliceCount: 40,
+      aiBundles: [
+        {
+          profileKey: 'p1',
+          provider: 'ollama',
+          model: 'qwen3.5:9b',
+          languageMode: 'bilingual',
+          sliceSeconds: 120,
+          slicesMined: 1,
+          termsAnalyzed: 0,
+          sentencesAnalyzed: 0,
+          updatedAt: 1000,
+        },
+      ],
+    })
+    expect(partial.ready).toBe(false)
+    expect(partial.bestSlicesMined).toBe(1)
+    expect(partial.expectedSlices).toBe(40)
+
+    // Multi-model: Model 1 complete (40/40) + Model 2 partial (2/40) -> allowed!
+    const multi = getVideoOfflinePackExportStatus({
+      sliceCount: 40,
+      aiBundles: [
+        {
+          profileKey: 'p2',
+          provider: 'ollama',
+          model: 'gemma3:12b',
+          languageMode: 'english',
+          sliceSeconds: 120,
+          slicesMined: 2,
+          termsAnalyzed: 3,
+          sentencesAnalyzed: 0,
+          updatedAt: 2000,
+        },
+        {
+          profileKey: 'p1',
+          provider: 'ollama',
+          model: 'qwen3.5:9b',
+          languageMode: 'bilingual',
+          sliceSeconds: 120,
+          slicesMined: 40,
+          termsAnalyzed: 90,
+          sentencesAnalyzed: 0,
+          updatedAt: 1000,
+        },
+      ],
+    })
+    expect(multi.ready).toBe(true)
+    expect(multi.completedModels).toEqual(['qwen3.5:9b'])
   })
 })

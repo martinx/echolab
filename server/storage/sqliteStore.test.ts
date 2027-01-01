@@ -311,6 +311,58 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       expect(exported.format).toBe('echolab-offline-pack')
       expect(Object.keys(exported.aiProfiles || {})).toEqual(['ollama@1::qwen3.5:9b::bilingual::120s'])
 
+      // 3b. Partial offline pack export guard: 2-slice video with only 1 mined slice MUST return 409 Conflict
+      const partialSample = makeSampleVideo('vidPartial99')
+      partialSample.meta.sliceCount = 2
+      partialSample.dataset.slices.push({
+        id: 'slice-02',
+        index: 1,
+        chapter: 'Part 2',
+        start: 120,
+        end: 200,
+        startTs: '02:00',
+        endTs: '03:20',
+        segmentIds: ['s1'],
+        preview: 'Part 2',
+      })
+      store.upsertVideo(partialSample.meta, partialSample.dataset)
+      store.upsertAiItem({
+        videoId: 'vidPartial99',
+        profile: {
+          profileKey: 'ollama@1::qwen3.5:9b::bilingual::120s',
+          provider: 'ollama',
+          model: 'qwen3.5:9b',
+          languageMode: 'bilingual',
+          sliceSeconds: 120,
+        },
+        itemType: 'slice_idioms',
+        itemKey: 'slice-01',
+        payload: [],
+      })
+      const partialExportRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidPartial99/export-pack')
+      )
+      expect(partialExportRes.status).toBe(409)
+
+      // Once slice-02 is also mined, export succeeds (200)
+      store.upsertAiItem({
+        videoId: 'vidPartial99',
+        profile: {
+          profileKey: 'ollama@1::qwen3.5:9b::bilingual::120s',
+          provider: 'ollama',
+          model: 'qwen3.5:9b',
+          languageMode: 'bilingual',
+          sliceSeconds: 120,
+        },
+        itemType: 'slice_idioms',
+        itemKey: 'slice-02',
+        payload: [],
+      })
+      const completeExportRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidPartial99/export-pack')
+      )
+      expect(completeExportRes.status).toBe(200)
+
       // 4. Direct Chrome Extension transcript import (/api/import-transcript) + CORS preflight
       const optRes = await app.handleRequest(
         new Request('http://127.0.0.1/api/import-transcript', {

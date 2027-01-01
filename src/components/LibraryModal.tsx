@@ -21,7 +21,10 @@ import {
   X,
 } from 'lucide-react'
 import type { AppSettings, EchoLabOfflinePack, VideoDataset, VideoMeta } from '../types'
-import { importOfflineCoursePack } from '../utils/aiBundleClient'
+import {
+  getVideoOfflinePackExportStatus,
+  importOfflineCoursePack,
+} from '../utils/aiBundleClient'
 import { extractYouTubeId } from '../utils/dictionary'
 import { buildCustomDataset, formatSliceDurationLabel } from '../utils/transcriptParser'
 
@@ -598,17 +601,31 @@ export function LibraryModal({
                             <div className="lib-card-top">
                               <span className="lib-title">{v.title}</span>
                               <div className="wb-card-actions">
-                                {!v.isCustom && (
-                                  <a
-                                    className="icon-btn"
-                                    href={`/api/videos/${encodeURIComponent(v.id)}/export-pack`}
-                                    download={`${v.id}.echolab-pack.json`}
-                                    title="导出完整离线学习包（含字幕 + 所有已生成的模型 AI 解析，可供无 AI / 离线用户直接导入）"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <Download size={13} />
-                                  </a>
-                                )}
+                                {!v.isCustom &&
+                                  (() => {
+                                    const exp = getVideoOfflinePackExportStatus(v)
+                                    return exp.ready ? (
+                                      <a
+                                        className="tiny-action-btn"
+                                        href={`/api/videos/${encodeURIComponent(v.id)}/export-pack`}
+                                        download={`${v.id}.echolab-pack.json`}
+                                        title={`已完整生成离线包（${exp.completedModels.join(', ')}），点击导出整片字幕与全部 AI 解析`}
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <Download size={12} /> 导出离线包
+                                      </a>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="tiny-action-btn"
+                                        disabled
+                                        title={`离线包尚未完全生成（当前最高进度 ${exp.bestSlicesMined}/${exp.expectedSlices} 段），请先在左侧底部点击「预热全片」完成全片生成后再导出`}
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <Download size={12} /> 未生成完 ({exp.bestSlicesMined}/{exp.expectedSlices})
+                                      </button>
+                                    )
+                                  })()}
                                 <button
                                   type="button"
                                   className="icon-btn"

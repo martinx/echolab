@@ -63,6 +63,7 @@ import {
   resolveSliceIdiomsFromBundle,
   saveVideoAiItem,
   subscribeInteractiveAiBusy,
+  waitForInteractiveAiIdle,
 } from './utils/aiBundleClient'
 import {
   analyzeTermWithAi,
@@ -234,8 +235,16 @@ export function App() {
     yielding: boolean
     doneSlices: number
     targetSlices: number
+    activeSliceId: string | null
     currentLabel: string
-  }>({ running: false, yielding: false, doneSlices: 0, targetSlices: 0, currentLabel: '' })
+  }>({
+    running: false,
+    yielding: false,
+    doneSlices: 0,
+    targetSlices: 0,
+    activeSliceId: null,
+    currentLabel: '',
+  })
 
   const currentAiProfile = useMemo(
     () => makeAiProfileMeta(settings),
@@ -731,8 +740,8 @@ export function App() {
       effectiveSlices.length === 0
     ) {
       setPreloadStatus((prev) =>
-        prev.running || prev.yielding
-          ? { ...prev, running: false, yielding: false, currentLabel: '' }
+        prev.running || prev.yielding || prev.activeSliceId
+          ? { ...prev, running: false, yielding: false, activeSliceId: null, currentLabel: '' }
           : prev
       )
       return
@@ -760,22 +769,35 @@ export function App() {
     let cancelled = false
     let stepAbort: AbortController | null = null
 
-    const waitWhileInteractiveBusy = async () => {
-      while (!cancelled && isInteractiveAiBusy()) {
-        setPreloadStatus((prev) => ({ ...prev, yielding: true, currentLabel: '前台优先 · 暂停让出 GPU' }))
-        await new Promise<void>((resolve) => {
-          const timer = window.setTimeout(resolve, 600)
-          const unsub = subscribeInteractiveAiBusy((busy) => {
-            if (!busy) {
-              window.clearTimeout(timer)
-              unsub()
-              window.setTimeout(resolve, 1200)
-            }
-          })
-        })
+    const completedSliceIds = new Set<string>()
+    const countSavedSlicesInTarget = (): number => {
+      const prof = bundleRef.current?.profiles?.[targetProfile.profileKey]
+      if (prof) {
+        for (const s of targetSlices) {
+          if (s.id in prof.sliceIdioms) completedSliceIds.add(s.id)
+        }
       }
+      return completedSliceIds.size
+    }
+
+    const waitWhileInteractiveBusy = async () => {
+      if (cancelled || !isInteractiveAiBusy()) return
+      setPreloadStatus((prev) => ({
+        ...prev,
+        running: true,
+        yielding: true,
+        activeSliceId: null,
+        doneSlices: countSavedSlicesInTarget(),
+        targetSlices: targetSlices.length,
+        currentLabel: '前台优先 · 等待当前 AI 完成',
+      }))
+      await waitForInteractiveAiIdle(() => cancelled, 800)
       if (!cancelled) {
-        setPreloadStatus((prev) => (prev.yielding ? { ...prev, yielding: false } : prev))
+        setPreloadStatus((prev) => ({
+          ...prev,
+          yielding: false,
+          currentLabel: prev.yielding ? '恢复后台预热...' : prev.currentLabel,
+        }))
       }
     }
 
@@ -790,16 +812,12 @@ export function App() {
       await new Promise((r) => window.setTimeout(r, 900))
       if (cancelled) return
 
-      let doneCount = 0
       const total = targetSlices.length
 
       for (const sl of targetSlices) {
         if (cancelled) return
         const segs = sl.segmentIds.map((id) => segMap.get(id)).filter(Boolean) as Segment[]
-        if (segs.length === 0) {
-          doneCount += 1
-          continue
-        }
+        if (segs.length === 0) continue
 
         const slicePlainText = segs.map((s) => s.text).join(' ')
         const staticExprs: ExpressionItem[] = []
@@ -816,71 +834,89 @@ export function App() {
         }
 
         // Step A: Mine hidden slice idioms if not yet saved for this profile
-        const existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+        let existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
         let minedItems: AiDiscoveredExpression[] = existingProf?.sliceIdioms?.[sl.id] ?? []
 
         if (!existingProf || !(sl.id in existingProf.sliceIdioms)) {
           await waitWhileInteractiveBusy()
           if (cancelled) return
-          setPreloadStatus({
-            running: true,
-            yielding: false,
-            doneSlices: doneCount,
-            targetSlices: total,
-            currentLabel: `切分 ${sl.startTs} 隐藏习语`,
-          })
-          stepAbort = new AbortController()
-          try {
-            minedItems = await mineSliceIdiomsWithAi({
-              settings: targetSettings,
-              sliceText: slicePlainText,
-              existingTerms: staticExprs.map((e) => e.term),
-              signal: stepAbort.signal,
+          // Re-check bundle in case the foreground interactive action just finished this exact slice!
+          existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+          if (existingProf && sl.id in existingProf.sliceIdioms) {
+            minedItems = existingProf.sliceIdioms[sl.id] ?? []
+          } else {
+            setPreloadStatus({
+              running: true,
+              yielding: false,
+              doneSlices: countSavedSlicesInTarget(),
+              targetSlices: total,
+              activeSliceId: sl.id,
+              currentLabel: `切分 ${sl.startTs} · 提取地道表达`,
             })
-            if (cancelled) return
-            saveCachedSliceIdioms(targetVideoId, sl.id, minedItems, targetSettings, slicePlainText)
-            const summary = await saveVideoAiItem({
-              videoId: targetVideoId,
-              profile: targetProfile,
-              itemType: 'slice_idioms',
-              itemKey: sl.id,
-              contentHash: hashTextContent(slicePlainText),
-              payload: minedItems,
-            })
-            applyAiItemToBundleState(
-              targetVideoId,
-              targetProfile.profileKey,
-              'slice_idioms',
-              sl.id,
-              minedItems,
-              summary
-            )
-            if (minedItems.length > 0) {
-              void upsertDiscoveredExpressions({
-                entries: minedItems,
-                sourceText: slicePlainText,
+            stepAbort = new AbortController()
+            try {
+              minedItems = await mineSliceIdiomsWithAi({
+                settings: targetSettings,
+                sliceText: slicePlainText,
+                existingTerms: staticExprs.map((e) => e.term),
+                signal: stepAbort.signal,
+              })
+              if (cancelled) return
+              saveCachedSliceIdioms(targetVideoId, sl.id, minedItems, targetSettings, slicePlainText)
+              const summary = await saveVideoAiItem({
                 videoId: targetVideoId,
-                model: targetSettings.aiModel,
+                profile: targetProfile,
+                itemType: 'slice_idioms',
+                itemKey: sl.id,
+                contentHash: hashTextContent(slicePlainText),
+                payload: minedItems,
               })
-            }
-          } catch {
-            if (cancelled) return
-            if (isInteractiveAiBusy()) {
-              // Interrupted by user click -> pause & retry after user finishes
-              await waitWhileInteractiveBusy()
-            } else {
-              // Ollama unreachable -> stop background loop cleanly instead of spinning
+              applyAiItemToBundleState(
+                targetVideoId,
+                targetProfile.profileKey,
+                'slice_idioms',
+                sl.id,
+                minedItems,
+                summary
+              )
+              completedSliceIds.add(sl.id)
               setPreloadStatus({
-                running: false,
+                running: true,
                 yielding: false,
-                doneSlices: doneCount,
+                doneSlices: Math.min(total, countSavedSlicesInTarget()),
                 targetSlices: total,
-                currentLabel: '',
+                activeSliceId: null,
+                currentLabel: `切分 ${sl.startTs} · 已存表达，准备精讲词汇`,
               })
-              return
+              if (minedItems.length > 0) {
+                void upsertDiscoveredExpressions({
+                  entries: minedItems,
+                  sourceText: slicePlainText,
+                  videoId: targetVideoId,
+                  model: targetSettings.aiModel,
+                })
+              }
+            } catch {
+              if (cancelled) return
+              if (isInteractiveAiBusy()) {
+                await waitWhileInteractiveBusy()
+                // Re-read in case foreground just mined this slice
+                existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+                minedItems = existingProf?.sliceIdioms?.[sl.id] ?? []
+              } else {
+                setPreloadStatus({
+                  running: false,
+                  yielding: false,
+                  doneSlices: countSavedSlicesInTarget(),
+                  targetSlices: total,
+                  activeSliceId: null,
+                  currentLabel: '',
+                })
+                return
+              }
+            } finally {
+              stepAbort = null
             }
-          } finally {
-            stepAbort = null
           }
         }
 
@@ -906,7 +942,8 @@ export function App() {
           }
         }
 
-        for (const cand of candidates) {
+        for (let ci = 0; ci < candidates.length; ci += 1) {
+          const cand = candidates[ci]
           if (cancelled) return
           const itemKey = makeTermBundleItemKey(cand.seg.id, cand.term)
           const latestProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
@@ -914,12 +951,17 @@ export function App() {
 
           await waitWhileInteractiveBusy()
           if (cancelled) return
+          // Re-check after waiting in case foreground already analyzed this term
+          if (bundleRef.current?.profiles?.[targetProfile.profileKey]?.termAnalyses?.[itemKey]) {
+            continue
+          }
           setPreloadStatus({
             running: true,
             yielding: false,
-            doneSlices: doneCount,
+            doneSlices: countSavedSlicesInTarget(),
             targetSlices: total,
-            currentLabel: `精讲「${cand.term}」`,
+            activeSliceId: null,
+            currentLabel: `切分 ${sl.startTs} · 精讲 ${ci + 1}/${candidates.length}「${cand.term}」`,
           })
           stepAbort = new AbortController()
           try {
@@ -964,8 +1006,9 @@ export function App() {
               setPreloadStatus({
                 running: false,
                 yielding: false,
-                doneSlices: doneCount,
+                doneSlices: countSavedSlicesInTarget(),
                 targetSlices: total,
+                activeSliceId: null,
                 currentLabel: '',
               })
               return
@@ -975,22 +1018,25 @@ export function App() {
           }
         }
 
-        doneCount += 1
+        const savedNow = countSavedSlicesInTarget()
         setPreloadStatus({
-          running: doneCount < total,
+          running: savedNow < total,
           yielding: false,
-          doneSlices: doneCount,
+          doneSlices: savedNow,
           targetSlices: total,
-          currentLabel: doneCount < total ? `切分 ${doneCount}/${total}` : '',
+          activeSliceId: null,
+          currentLabel: savedNow < total ? `已完成 ${savedNow}/${total} 段` : '',
         })
       }
 
       if (!cancelled) {
+        const finalDone = countSavedSlicesInTarget()
         setPreloadStatus({
           running: false,
           yielding: false,
-          doneSlices: total,
+          doneSlices: finalDone,
           targetSlices: total,
+          activeSliceId: null,
           currentLabel: '',
         })
       }
@@ -1002,6 +1048,11 @@ export function App() {
       cancelled = true
       stepAbort?.abort()
       unsubInteractive()
+      setPreloadStatus((prev) =>
+        prev.yielding || prev.activeSliceId
+          ? { ...prev, running: false, yielding: false, activeSliceId: null, currentLabel: '' }
+          : prev
+      )
     }
   }, [
     dataset?.id,
@@ -2196,6 +2247,98 @@ export function App() {
                 </div>
               </div>
             )}
+
+            {/* Video-level SQLite AI Local Pack & Preloader Card (Left Sidebar Footer) */}
+            {!customVideos.some((v) => v.id === dataset.id) &&
+              (() => {
+                const curProf = videoAiBundle?.profiles?.[currentAiProfile.profileKey]
+                const totalProfiles = Object.keys(videoAiBundle?.profiles || {}).length
+                const minedCount = curProf?.summary.slicesMined ?? 0
+                const termsCount = curProf?.summary.termsAnalyzed ?? 0
+                const totalSlicesCount = Math.max(1, effectiveSlices.length)
+                const pct = Math.min(100, Math.round((minedCount / totalSlicesCount) * 100))
+                const isComplete = minedCount >= totalSlicesCount
+                return (
+                  <div className="sidebar-ai-footer">
+                    <div className="sidebar-ai-head">
+                      <span className="sidebar-ai-model" title={`当前模型配置：${currentAiProfile.model} · ${formatSliceDurationLabel(currentAiProfile.sliceSeconds)}`}>
+                        <Bot size={13} className="brand-icon" />
+                        <strong>{currentAiProfile.model}</strong>
+                      </span>
+                      <span className="sidebar-ai-counts">
+                        {minedCount}/{totalSlicesCount}段 · {termsCount}词
+                        {totalProfiles > 1 ? ` · ${totalProfiles}套` : ''}
+                      </span>
+                    </div>
+
+                    <div className="sidebar-ai-progress-track">
+                      <div
+                        className={`sidebar-ai-progress-fill ${isComplete ? 'complete' : ''}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+
+                    <div className="sidebar-ai-status-line">
+                      {preloadStatus.running ? (
+                        <span className="sidebar-ai-live">
+                          <Loader2 size={11} className="spin inline-icon" />{' '}
+                          {preloadStatus.yielding
+                            ? preloadStatus.currentLabel
+                            : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices} · ${preloadStatus.currentLabel}`}
+                        </span>
+                      ) : isComplete ? (
+                        <span className="sidebar-ai-done">
+                          ✓ 全片 AI 已就绪（可在视频库 ⌘K 导出离线包）
+                        </span>
+                      ) : preloadPaused ? (
+                        <span className="sidebar-ai-muted">已暂停后台预热</span>
+                      ) : (
+                        <span className="sidebar-ai-muted">
+                          窗口已就绪 · 点「预热全片」可生成完整离线包
+                        </span>
+                      )}
+                    </div>
+
+                    {settings.aiEnabled && (
+                      <div className="sidebar-ai-actions">
+                        {settings.aiAutoPreload && (
+                          <button
+                            type="button"
+                            className="tiny-action-btn"
+                            onClick={() => setPreloadPaused((p) => !p)}
+                            title={preloadPaused ? '继续后台异步预热 AI 解析' : '暂停后台预热'}
+                          >
+                            {preloadPaused ? <Play size={11} /> : <Pause size={11} />}
+                            {preloadPaused ? '继续' : '暂停'}
+                          </button>
+                        )}
+                        {!isComplete && !preloadFullVideo && effectiveSlices.length > 5 && (
+                          <button
+                            type="button"
+                            className="tiny-action-btn"
+                            onClick={() => {
+                              setPreloadPaused(false)
+                              setPreloadFullVideo(true)
+                              if (dataset.id === 'demo-welcome') setPreloadForceDemo(true)
+                            }}
+                            title="后台排队预热该视频的全部切分，完成后可在视频库 (⌘K) 导出完整离线包"
+                          >
+                            预热全片 ({effectiveSlices.length}段)
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="tiny-action-btn"
+                          onClick={() => void handleRegenerateCurrentProfile()}
+                          title="仅重新生成当前模型 + 当前切分时长的 AI 解析（其他模型已生成的解析不受影响）"
+                        >
+                          <RefreshCw size={11} /> 重算
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
           </aside>
 
           {/* CENTER STAGE */}
@@ -2307,96 +2450,26 @@ export function App() {
               )}
             </div>
 
-            {/* SQLite Multi-Model AI Offline Pack & Background Preloader Status Bar */}
-            {!customVideos.some((v) => v.id === dataset.id) && (
-              <div className="ai-preload-bar">
-                <div className="ai-preload-info">
-                  <Bot size={13} className="brand-icon" />
-                  <span>
-                    AI 本地包：<strong>{currentAiProfile.model}</strong> ·{' '}
-                    {formatSliceDurationLabel(currentAiProfile.sliceSeconds)}
-                  </span>
-                  {(() => {
-                    const curProf = videoAiBundle?.profiles?.[currentAiProfile.profileKey]
-                    const totalProfiles = Object.keys(videoAiBundle?.profiles || {}).length
-                    return (
-                      <>
-                        <span className="tag-mini ai-bundle-pill">
-                          已存 {curProf?.summary.slicesMined ?? 0} 切分 /{' '}
-                          {curProf?.summary.termsAnalyzed ?? 0} 词精讲
-                        </span>
-                        {totalProfiles > 1 && (
-                          <span
-                            className="tag-mini cat-tech"
-                            title="该视频在本地 SQLite 中保存了多套模型的独立 AI 离线解析，切换模型互不覆盖"
-                          >
-                            共 {totalProfiles} 套模型包
-                          </span>
-                        )}
-                      </>
-                    )
-                  })()}
-                  {preloadStatus.running && (
-                    <span className="muted-sm" style={{ margin: 0 }}>
-                      <Loader2 size={11} className="spin inline-icon" />{' '}
-                      {preloadStatus.yielding
-                        ? preloadStatus.currentLabel
-                        : `后台预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices} · ${preloadStatus.currentLabel}`}
-                    </span>
-                  )}
-                </div>
-                <div className="ai-preload-actions">
-                  {settings.aiEnabled && settings.aiAutoPreload && (
-                    <button
-                      type="button"
-                      className="tiny-action-btn"
-                      onClick={() => setPreloadPaused((p) => !p)}
-                      title={preloadPaused ? '继续后台异步预热 AI 解析' : '暂停后台预热'}
-                    >
-                      {preloadPaused ? <Play size={11} /> : <Pause size={11} />}
-                      {preloadPaused ? '继续预热' : '暂停预热'}
-                    </button>
-                  )}
-                  {settings.aiEnabled && !preloadFullVideo && effectiveSlices.length > 5 && (
-                    <button
-                      type="button"
-                      className="tiny-action-btn"
-                      onClick={() => {
-                        setPreloadPaused(false)
-                        setPreloadFullVideo(true)
-                        if (dataset.id === 'demo-welcome') setPreloadForceDemo(true)
-                      }}
-                      title="后台排队预热该视频的全部切片，完成后可一键导出离线包"
-                    >
-                      预热全片 ({effectiveSlices.length}段)
-                    </button>
-                  )}
-                  {settings.aiEnabled && (
-                    <button
-                      type="button"
-                      className="tiny-action-btn"
-                      onClick={() => void handleRegenerateCurrentProfile()}
-                      title="仅重新生成当前模型 + 当前切分时长的 AI 解析（其他模型已生成的解析不受影响）"
-                    >
-                      <RefreshCw size={11} /> 重新生成
-                    </button>
-                  )}
-                  <a
-                    className="tiny-action-btn"
-                    href={`/api/videos/${encodeURIComponent(dataset.id)}/export-pack`}
-                    download={`${dataset.id}.echolab-pack.json`}
-                    title="导出包含字幕和所有已生成 AI 解析的离线学习包，无 AI / 离线用户可直接导入使用"
-                  >
-                    <Download size={11} /> 导出离线包
-                  </a>
-                </div>
-              </div>
-            )}
-
-            <div className="slice-expr-bar">
+            <div
+              className={`slice-expr-bar ${
+                sliceExpressions.length === 0 && aiSliceIdioms.length === 0 ? 'slice-expr-bar-compact' : ''
+              }`}
+            >
               <span className="bar-label">
-                <Filter size={13} /> 本段习语预热：
+                <Filter size={13} /> 本段地道表达
+                {sliceExpressions.length + aiSliceIdioms.length > 0
+                  ? ` (${sliceExpressions.length + aiSliceIdioms.length})`
+                  : ''}
+                ：
               </span>
+              {sliceExpressions.length === 0 &&
+                aiSliceIdioms.length === 0 &&
+                !miningSliceIdioms &&
+                preloadStatus.activeSliceId !== activeSlice?.id && (
+                  <span className="muted-sm" style={{ margin: 0 }}>
+                    本段暂无预置词库命中
+                  </span>
+                )}
               {sliceExpressions.map((ex) => (
                 <button
                   key={ex.term}
@@ -2449,24 +2522,30 @@ export function App() {
                   ✦ {aiEx.term} <span className="chip-zh">({aiEx.zh.split('/')[0].trim()})</span>
                 </button>
               ))}
-              <button
-                type="button"
-                className="btn-ai-mine"
-                disabled={miningSliceIdioms}
-                onClick={() => void handleMineSliceIdioms()}
-                title={`用本机 ${settings.aiModel} 扫描本段字幕，挖掘隐藏习语与工程黑话`}
-              >
-                {miningSliceIdioms ? (
-                  <Loader2 size={12} className="spin" />
-                ) : (
-                  <Bot size={12} />
-                )}
-                {miningSliceIdioms
-                  ? '本机模型挖掘中...'
-                  : aiSliceIdioms.length > 0
-                    ? 'AI 重挖本段习语'
-                    : 'AI 挖本段隐藏习语'}
-              </button>
+              {preloadStatus.running && preloadStatus.activeSliceId === activeSlice?.id && !miningSliceIdioms ? (
+                <span className="btn-ai-mine btn-ai-mine-bg">
+                  <Loader2 size={12} className="spin" /> 后台提取中...
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-ai-mine"
+                  disabled={miningSliceIdioms}
+                  onClick={() => void handleMineSliceIdioms()}
+                  title={`用本机 ${settings.aiModel} 扫描本段字幕，提取隐藏地道表达`}
+                >
+                  {miningSliceIdioms ? (
+                    <Loader2 size={12} className="spin" />
+                  ) : (
+                    <Bot size={12} />
+                  )}
+                  {miningSliceIdioms
+                    ? '本机模型提取中...'
+                    : aiSliceIdioms.length > 0
+                      ? '重新提取'
+                      : 'AI 提取本段表达'}
+                </button>
+              )}
               {miningSliceErr && <span className="mine-err">{miningSliceErr}</span>}
             </div>
 

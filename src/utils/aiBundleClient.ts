@@ -65,6 +65,121 @@ export function subscribeInteractiveAiBusy(fn: (busy: boolean) => void): () => v
   return () => interactiveListeners.delete(fn)
 }
 
+/**
+ * Wait until all foreground interactive AI requests finish, or until `isCancelled()` returns true.
+ * Guarantees zero listener leaks across every resolution path.
+ */
+export function waitForInteractiveAiIdle(
+  isCancelled: () => boolean,
+  cooldownMs = 800
+): Promise<void> {
+  if (isCancelled() || !isInteractiveAiBusy()) {
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false
+    let cooldownTimer: ReturnType<typeof setTimeout> | null = null
+    let pollTimer: ReturnType<typeof setInterval> | null = null
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      unsub()
+      if (pollTimer) clearInterval(pollTimer)
+      if (cooldownTimer) clearTimeout(cooldownTimer)
+      resolve()
+    }
+
+    const unsub = subscribeInteractiveAiBusy((busy) => {
+      if (!busy && !settled) {
+        if (cooldownTimer) clearTimeout(cooldownTimer)
+        if (cooldownMs <= 0) {
+          finish()
+        } else {
+          cooldownTimer = setTimeout(() => {
+            if (!isInteractiveAiBusy() || isCancelled()) {
+              finish()
+            }
+          }, cooldownMs)
+        }
+      } else if (busy && cooldownTimer) {
+        clearTimeout(cooldownTimer)
+        cooldownTimer = null
+      }
+    })
+
+    // Safety poll in case isCancelled() flips while idle waiting
+    pollTimer = setInterval(() => {
+      if (isCancelled() || !isInteractiveAiBusy()) {
+        if (isCancelled()) {
+          finish()
+        } else if (!cooldownTimer) {
+          if (cooldownMs <= 0) {
+            finish()
+          } else {
+            cooldownTimer = setTimeout(() => {
+              if (!isInteractiveAiBusy() || isCancelled()) finish()
+            }, cooldownMs)
+          }
+        }
+      }
+    }, 300)
+  })
+}
+
+export interface OfflinePackExportStatus {
+  ready: boolean
+  completedModels: string[]
+  bestSlicesMined: number
+  expectedSlices: number
+}
+
+/**
+ * An offline course pack (.echolab-pack.json) is only exportable once at least one AI profile
+ * has finished 100% of the video's slices — preventing partial/half-baked exports.
+ */
+export function getVideoOfflinePackExportStatus(v: Pick<VideoMeta, 'sliceCount' | 'aiBundles'>): OfflinePackExportStatus {
+  const baseSlices = Math.max(1, Number(v.sliceCount || 0))
+  const bundles = v.aiBundles || []
+  if (bundles.length === 0) {
+    return {
+      ready: false,
+      completedModels: [],
+      bestSlicesMined: 0,
+      expectedSlices: baseSlices,
+    }
+  }
+
+  const completedModels: string[] = []
+  let bestSlicesMined = 0
+  let bestExpected = baseSlices
+  let bestRatio = -1
+
+  for (const b of bundles) {
+    const expected =
+      b.sliceSeconds && b.sliceSeconds !== 120
+        ? Math.max(1, Math.round((baseSlices * 120) / b.sliceSeconds))
+        : baseSlices
+    const mined = Math.max(0, Number(b.slicesMined || 0))
+    if (mined >= expected) {
+      completedModels.push(b.model)
+    }
+    const ratio = expected > 0 ? mined / expected : 0
+    if (ratio > bestRatio) {
+      bestRatio = ratio
+      bestSlicesMined = mined
+      bestExpected = expected
+    }
+  }
+
+  return {
+    ready: completedModels.length > 0,
+    completedModels,
+    bestSlicesMined,
+    expectedSlices: bestExpected,
+  }
+}
+
 export function acquireInteractiveAiSlot(): () => void {
   interactiveCount += 1
   if (interactiveCount === 1) {
