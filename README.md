@@ -97,6 +97,12 @@ docker compose up -d
 
 Open **`http://localhost:5175`**. SQLite data (`echolab_data`) and TTS audio cache (`echolab_cache`) persist automatically across restarts, and the container connects to host Ollama via `http://host.docker.internal:11434/v1`.
 
+### Chrome / Arc / Edge Companion Extension (`extension/`, Zero `cookies.txt` & Zero `yt-dlp`)
+
+If your proxy IP triggers YouTube sign-in checks or you want 1-click import while browsing YouTube:
+1. Open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked**, and choose the `extension/` folder.
+2. On any YouTube video tab, click the **EchoLab** toolbar icon → **一键发送到 EchoLab** (uses your logged-in browser tab directly — zero macOS Full Disk Access, zero `cookies.txt`, zero `yt-dlp`).
+
 ### Offline Course Packs (`.echolab-pack.json`) & Multi-Model AI Isolation
 
 - Every video's AI analyses (slice idioms, term deep-dives, sentence breakdowns) are persisted in SQLite partitioned by **`model + languageMode + sliceSeconds`** — switching models or slice durations never overwrites earlier model results.

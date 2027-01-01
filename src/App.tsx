@@ -280,13 +280,26 @@ export function App() {
     return s
   }, [wordbook])
 
-  // Load built-in video catalog (falls back cleanly to MIT built-in demo if empty)
+  // Load built-in video catalog (supports ?video=<id> deep-link from Chrome Companion Extension)
   useEffect(() => {
+    const requestedVideoId = (() => {
+      try {
+        const id = new URLSearchParams(window.location.search).get('video')?.trim() || ''
+        return /^[A-Za-z0-9_-]{2,64}$/.test(id) ? id : ''
+      } catch {
+        return ''
+      }
+    })()
+
     fetch('/data/videos.json')
       .then((r) => (r.ok ? r.json() : { videos: [] }))
       .then((data: { videos?: VideoMeta[] }) => {
         const list = Array.isArray(data.videos) ? data.videos : []
         setBuiltinVideos(list)
+        if (requestedVideoId) {
+          setActiveVideoId(requestedVideoId)
+          return
+        }
         if (list.length > 0) {
           setActiveVideoId((prev) => prev || list[0].id)
         } else {
@@ -294,12 +307,15 @@ export function App() {
           if (customs.length > 0) {
             setActiveVideoId((prev) => prev || customs[0].id)
           } else {
-            // Try loading built-in MIT zero-dependency demo course as first-launch fallback
             setActiveVideoId((prev) => prev || 'demo-welcome')
           }
         }
       })
       .catch(() => {
+        if (requestedVideoId) {
+          setActiveVideoId(requestedVideoId)
+          return
+        }
         const customs = loadCustomVideosMeta()
         if (customs.length > 0) {
           setActiveVideoId((prev) => prev || customs[0].id)

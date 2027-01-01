@@ -687,6 +687,8 @@ export function LibraryModal({
               <p className="muted-sm">
                 系统将自动抓取标题/演讲者/章节、下载英文字幕、识别口音与技术标签、按{' '}
                 {Math.round(settings.targetSliceSeconds / 60 * 10) / 10} 分钟自动切片并高亮习语短语。
+                <br />
+                提示：也可在 Chrome / Arc 扩展程序加载项目内 <code>extension/</code> 伴侣插件，在任意 YouTube 页面点一下图标一键直传（免 <code>cookies.txt</code> 与系统权限）。
               </p>
 
               <div className="auto-import-row">

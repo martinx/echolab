@@ -183,23 +183,77 @@ export function buildSlicesFromSegments(
   return slices
 }
 
-export function buildCustomDataset(params: {
+export interface StructuredCueInput {
+  start: number
+  end: number
+  text: string
+  speaker?: string
+}
+
+export interface LexiconMatchEntry {
+  term: string
+  category: ExpressionItem['category']
+  zh: string
+  en: string
+}
+
+export function buildDatasetFromCues(params: {
   youtubeId: string
   title: string
   speakers: string
   accent: string
   tags: string[]
-  rawTranscript: string
+  cues: StructuredCueInput[]
+  chapters?: Array<{ title: string; startSec: number }>
   targetSliceSeconds?: number
+  extraLexicon?: LexiconMatchEntry[]
 }): { meta: VideoMeta; dataset: VideoDataset } {
-  const cues = parseTranscriptText(params.rawTranscript, params.speakers.split(',')[0]?.trim() || 'Speaker')
-  if (cues.length === 0) {
-    throw new Error('未能解析出带时间戳的字幕，请粘贴 .vtt / .srt 内容或 [00:15] 文本格式。')
+  const defaultSpeaker = params.speakers.split(',')[0]?.trim() || 'Speaker'
+  const normalized: RawCue[] = []
+  for (const raw of params.cues) {
+    const cleanText = String(raw?.text || '').replace(/\s+/g, ' ').trim()
+    if (!cleanText) continue
+    const start = Math.round(Math.max(0, Number(raw.start) || 0) * 1000) / 1000
+    const rawEnd = Math.round(Math.max(start + 0.1, Number(raw.end) || start + 2) * 1000) / 1000
+    const prev = normalized[normalized.length - 1]
+    if (
+      prev &&
+      start - prev.end <= 1.5 &&
+      (prev.text === cleanText || cleanText.startsWith(prev.text))
+    ) {
+      prev.text = cleanText
+      prev.end = Math.max(prev.end, rawEnd)
+      continue
+    }
+    normalized.push({
+      start,
+      end: rawEnd,
+      speaker: raw.speaker?.trim() || defaultSpeaker,
+      text: cleanText,
+    })
   }
 
-  const segments: Segment[] = cues.map((c, idx) => ({
+  const mergedCues = mergeShortCues(normalized)
+  if (mergedCues.length === 0) {
+    throw new Error('未能解析出带时间戳的字幕内容。')
+  }
+
+  const chapters = (params.chapters || [])
+    .filter((c) => c && typeof c.title === 'string' && Number.isFinite(c.startSec))
+    .sort((a, b) => a.startSec - b.startSec)
+
+  const chapterFor = (sec: number): string => {
+    if (chapters.length === 0) return 'Main Talk'
+    let cur = chapters[0].title
+    for (const ch of chapters) {
+      if (sec >= ch.startSec) cur = ch.title
+    }
+    return cur
+  }
+
+  const segments: Segment[] = mergedCues.map((c, idx) => ({
     id: `s${String(idx).padStart(4, '0')}`,
-    chapter: 'Transcript',
+    chapter: chapterFor(c.start),
     speaker: c.speaker,
     start: c.start,
     end: c.end,
@@ -208,9 +262,17 @@ export function buildCustomDataset(params: {
     expressions: [],
   }))
 
-  // Match expressions from unified MIT lexicon packs
+  const seenTerms = new Set<string>()
+  const combinedLexicon: LexiconMatchEntry[] = []
+  for (const entry of [...getBuiltinLexiconEntries(), ...(params.extraLexicon || [])]) {
+    const key = entry.term.trim().toLowerCase()
+    if (!key || seenTerms.has(key)) continue
+    seenTerms.add(key)
+    combinedLexicon.push(entry)
+  }
+
   const exprMap = new Map<string, ExpressionItem>()
-  const compiled = getBuiltinLexiconEntries().map((entry) => ({
+  const compiled = combinedLexicon.map((entry) => ({
     term: entry.term,
     category: entry.category,
     zh: entry.zh,
@@ -224,7 +286,14 @@ export function buildCustomDataset(params: {
         seg.expressions.push(c.term)
         let entry = exprMap.get(c.term)
         if (!entry) {
-          entry = { term: c.term, category: c.category, zh: c.zh, en: c.en, count: 0, occurrences: [] }
+          entry = {
+            term: c.term,
+            category: c.category,
+            zh: c.zh,
+            en: c.en,
+            count: 0,
+            occurrences: [],
+          }
           exprMap.set(c.term, entry)
         }
         entry.count += 1
@@ -240,9 +309,7 @@ export function buildCustomDataset(params: {
     }
   }
 
-  // Group into configurable target-duration slices
   const slices = buildSlicesFromSegments(segments, params.targetSliceSeconds ?? 120, 'slice')
-
   const expressions = Array.from(exprMap.values()).sort((a, b) => b.count - a.count)
   const durationSec = segments[segments.length - 1]?.end ?? 0
   const durationTs = formatSecToTs(durationSec)
@@ -250,9 +317,9 @@ export function buildCustomDataset(params: {
   const dataset: VideoDataset = {
     id: params.youtubeId,
     youtubeId: params.youtubeId,
-    title: params.title.trim(),
+    title: params.title.trim() || `YouTube Video ${params.youtubeId}`,
     speakers: params.speakers.trim() || 'Speaker',
-    accent: params.accent,
+    accent: params.accent || 'US / International English',
     durationSec,
     durationTs,
     segmentCount: segments.length,
@@ -273,10 +340,40 @@ export function buildCustomDataset(params: {
     sliceCount: slices.length,
     segmentCount: segments.length,
     expressionCount: expressions.length,
-    tags: params.tags.length ? params.tags : [params.accent],
+    tags: params.tags.length ? params.tags : [dataset.accent],
     recommendedStartSlice: 0,
-    isCustom: true,
   }
 
   return { meta, dataset }
+}
+
+export function buildCustomDataset(params: {
+  youtubeId: string
+  title: string
+  speakers: string
+  accent: string
+  tags: string[]
+  rawTranscript: string
+  targetSliceSeconds?: number
+}): { meta: VideoMeta; dataset: VideoDataset } {
+  const cues = parseTranscriptText(
+    params.rawTranscript,
+    params.speakers.split(',')[0]?.trim() || 'Speaker'
+  )
+  if (cues.length === 0) {
+    throw new Error('未能解析出带时间戳的字幕，请粘贴 .vtt / .srt 内容或 [00:15] 文本格式。')
+  }
+  const built = buildDatasetFromCues({
+    youtubeId: params.youtubeId,
+    title: params.title,
+    speakers: params.speakers,
+    accent: params.accent,
+    tags: params.tags,
+    cues,
+    targetSliceSeconds: params.targetSliceSeconds,
+  })
+  return {
+    meta: { ...built.meta, isCustom: true },
+    dataset: built.dataset,
+  }
 }

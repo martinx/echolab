@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EchoLab Companion</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="header">
+        <div class="brand">
+          <span class="dot"></span>
+          <strong>EchoLab</strong>
+          <span class="badge">Companion</span>
+        </div>
+        <span id="serverBadge" class="server-pill checking">检测本地服务...</span>
+      </header>
+
+      <main class="body">
+        <div id="videoCard" class="video-card hidden">
+          <div class="video-id-row">
+            <span id="videoIdTag" class="mono-tag"></span>
+            <span id="videoChannel" class="muted"></span>
+          </div>
+          <div id="videoTitle" class="video-title"></div>
+        </div>
+
+        <div id="notYoutubeBox" class="hint-box hidden">
+          请先打开任意一个 YouTube 视频页面（<code>youtube.com/watch?v=...</code>），再点此图标一键导入到 EchoLab。
+        </div>
+
+        <div class="actions">
+          <button id="sendBtn" class="btn btn-primary" disabled>
+            一键发送到 EchoLab
+          </button>
+          <button id="openStudioBtn" class="btn btn-ghost">
+            打开 EchoLab
+          </button>
+        </div>
+
+        <div id="statusBox" class="status-box hidden"></div>
+
+        <details class="settings-box">
+          <summary>本地服务地址设置</summary>
+          <div class="field-row">
+            <input id="serverUrlInput" type="url" placeholder="http://127.0.0.1:5175" />
+            <button id="saveServerBtn" class="btn btn-sm">保存</button>
+          </div>
+          <p class="tiny-hint">
+            直接复用当前浏览器已登录的 YouTube 页面字幕，无需配置 <code>cookies.txt</code>、macOS 权限或 <code>yt-dlp</code>。
+          </p>
+        </details>
+      </main>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

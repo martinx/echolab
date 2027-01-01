@@ -11,6 +11,12 @@ import type {
   VideoMeta,
 } from '../src/types'
 import { validateLexiconCandidate } from '../src/utils/lexiconValidator'
+import {
+  buildDatasetFromCues,
+  parseTranscriptText,
+  type LexiconMatchEntry,
+  type StructuredCueInput,
+} from '../src/utils/transcriptParser'
 import type { AiItemType, StorageRepository } from './storage/repository'
 import { SqliteStore } from './storage/sqliteStore'
 
@@ -263,6 +269,69 @@ function resolveEdgeTtsPython(): string | null {
   return null
 }
 
+function corsHeadersForExtension(req: Request): Record<string, string> {
+  const origin = req.headers.get('origin') || ''
+  if (
+    origin.startsWith('chrome-extension://') ||
+    origin.startsWith('moz-extension://') ||
+    origin.startsWith('http://127.0.0.1:') ||
+    origin.startsWith('http://localhost:')
+  ) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      Vary: 'Origin',
+    }
+  }
+  return {}
+}
+
+function inferMetadataFromRules(
+  rootDir: string,
+  title: string,
+  channel: string,
+  rawTags: string[]
+): { accent: string; tags: string[] } {
+  let rules: {
+    defaultAccent?: string
+    defaultTag?: string
+    accentRules?: Array<{ label?: string; keywords?: string[] }>
+    topicRules?: Array<{ tag?: string; keywords?: string[] }>
+  } = {}
+  try {
+    const p = path.resolve(rootDir, 'lexicon/metadata-rules.json')
+    if (fs.existsSync(p)) rules = JSON.parse(fs.readFileSync(p, 'utf-8'))
+  } catch {
+    rules = {}
+  }
+  const blob = ` ${title} ${channel} ${rawTags.join(' ')} `.toLowerCase()
+  let accent = rules.defaultAccent || 'US / International English'
+  for (const r of rules.accentRules || []) {
+    if ((r.keywords || []).some((k) => blob.includes(String(k).toLowerCase()))) {
+      accent = r.label || accent
+      break
+    }
+  }
+  const tags: string[] = []
+  for (const r of rules.topicRules || []) {
+    if (r.tag && (r.keywords || []).some((k) => blob.includes(String(k).toLowerCase()))) {
+      if (!tags.includes(r.tag)) tags.push(r.tag)
+      if (tags.length >= 4) break
+    }
+  }
+  if (tags.length < 3) {
+    for (const t of rawTags) {
+      const clean = String(t || '').trim()
+      if (clean.length >= 2 && clean.length <= 24 && !tags.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+        tags.push(clean)
+      }
+      if (tags.length >= 4) break
+    }
+  }
+  return { accent, tags: tags.length > 0 ? tags : [rules.defaultTag || 'Podcast & Talk'] }
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -399,11 +468,16 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
   async function handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const pathname = url.pathname
+    const extCors = corsHeadersForExtension(req)
+
+    if (req.method === 'OPTIONS' && pathname.startsWith('/api/')) {
+      return new Response(null, { status: 204, headers: extCors })
+    }
 
     try {
       // 0. Health diagnostics (includes SQLite storage info)
       if (pathname === '/api/health') {
-        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, extCors)
         const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || resolveBinary('python')
         const ytdlpBin = resolveBinary('yt-dlp')
         const uvxBin = resolveBinary('uvx')
@@ -428,23 +502,103 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           clearTimeout(timer)
         }
 
-        return jsonResponse({
-          ok: true,
-          platform: process.platform,
-          storage: {
-            engine: 'sqlite',
-            dbPath: opts.dbPathLabel || 'data/echolab.db',
-            videoCount: store.listVideos().length,
+        return jsonResponse(
+          {
+            ok: true,
+            platform: process.platform,
+            storage: {
+              engine: 'sqlite',
+              dbPath: opts.dbPathLabel || 'data/echolab.db',
+              videoCount: store.listVideos().length,
+            },
+            capabilities: {
+              coreWorkspace: true,
+              python: Boolean(pythonBin),
+              youtubeImporter: Boolean(pythonBin && (ytdlpBin || uvxBin)),
+              neuralTts: Boolean(edgeTtsBin || uvxBin),
+              ollama: ollamaRunning,
+              ollamaModels,
+            },
           },
-          capabilities: {
-            coreWorkspace: true,
-            python: Boolean(pythonBin),
-            youtubeImporter: Boolean(pythonBin && (ytdlpBin || uvxBin)),
-            neuralTts: Boolean(edgeTtsBin || uvxBin),
-            ollama: ollamaRunning,
-            ollamaModels,
-          },
+          200,
+          extCors
+        )
+      }
+
+      // 0b. Direct Transcript Import API (used by EchoLab Chrome Companion Extension — zero cookies.txt / zero yt-dlp!)
+      if (pathname === '/api/import-transcript') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, extCors)
+        const payload = await readJsonBody(req, MAX_PACK_BODY_BYTES)
+        const youtubeId = String(payload.youtubeId || '').trim()
+        if (!/^[A-Za-z0-9_-]{11}$/.test(youtubeId)) {
+          return jsonResponse({ ok: false, error: '无效的 11 位 YouTube 视频 ID' }, 400, extCors)
+        }
+
+        const title = String(payload.title || '').trim() || `YouTube Video ${youtubeId}`
+        const speakers = String(payload.speakers || payload.channel || 'Speaker').trim()
+        const rawTags = Array.isArray(payload.tags) ? payload.tags.map(String) : []
+        const sliceSec = Math.max(30, Math.min(1800, Math.round(Number(payload.sliceSec) || 120)))
+        const chapters = Array.isArray(payload.chapters)
+          ? (payload.chapters as Array<{ title?: string; startSec?: number }>)
+              .filter((c) => c?.title && Number.isFinite(Number(c.startSec)))
+              .map((c) => ({ title: String(c.title).trim(), startSec: Number(c.startSec) }))
+          : []
+
+        let cues: StructuredCueInput[] = []
+        if (Array.isArray(payload.cues) && payload.cues.length > 0) {
+          cues = (payload.cues as Array<Record<string, unknown>>).map((c) => ({
+            start: Number(c.start) || 0,
+            end: Number(c.end) || (Number(c.start) || 0) + 2,
+            text: String(c.text || ''),
+            speaker: c.speaker ? String(c.speaker) : undefined,
+          }))
+        } else if (typeof payload.rawTranscript === 'string' && payload.rawTranscript.trim()) {
+          cues = parseTranscriptText(payload.rawTranscript, speakers.split(',')[0]?.trim() || 'Speaker')
+        }
+
+        if (cues.length === 0) {
+          return jsonResponse(
+            { ok: false, error: '未收到有效字幕片段（请确认该视频有英文字幕）' },
+            400,
+            extCors
+          )
+        }
+
+        const inferred = inferMetadataFromRules(rootDir, title, speakers, rawTags)
+        const accent = String(payload.accent || '').trim() || inferred.accent
+        const lexState = readLexiconState(rootDir)
+        const extraLexicon: LexiconMatchEntry[] = lexState.userEntries.map((e) => ({
+          term: e.term,
+          category: (['idiom', 'phrasal', 'tech', 'slang'].includes(e.category)
+            ? e.category
+            : 'idiom') as LexiconMatchEntry['category'],
+          zh: e.zh,
+          en: e.en,
+        }))
+
+        const { meta, dataset } = buildDatasetFromCues({
+          youtubeId,
+          title,
+          speakers,
+          accent,
+          tags: inferred.tags,
+          cues,
+          chapters,
+          targetSliceSeconds: sliceSec,
+          extraLexicon,
         })
+
+        const savedMeta = store.upsertVideo(meta, dataset)
+        return jsonResponse(
+          {
+            ok: true,
+            source: 'chrome-extension',
+            meta: savedMeta,
+            dataset,
+          },
+          200,
+          extCors
+        )
       }
 
       // 1. Live Video Catalog & Datasets served straight from SQLite (/data/*)

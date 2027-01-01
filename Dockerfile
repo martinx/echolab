@@ -24,8 +24,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 COPY --from=builder /app/dist ./dist
 COPY server ./server
-COPY src/types.ts ./src/types.ts
-COPY src/utils/lexiconValidator.ts ./src/utils/lexiconValidator.ts
+COPY src ./src
 COPY scripts ./scripts
 COPY lexicon ./lexicon
 COPY public ./public

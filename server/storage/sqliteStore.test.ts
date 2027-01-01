@@ -308,7 +308,47 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       expect(exported.format).toBe('echolab-offline-pack')
       expect(Object.keys(exported.aiProfiles || {})).toEqual(['ollama@1::qwen3.5:9b::bilingual::120s'])
 
-      // 4. Delete video cascades cleanly
+      // 4. Direct Chrome Extension transcript import (/api/import-transcript) + CORS preflight
+      const optRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/import-transcript', {
+          method: 'OPTIONS',
+          headers: { Origin: 'chrome-extension://abcdefghijklmnop' },
+        })
+      )
+      expect(optRes.status).toBe(204)
+      expect(optRes.headers.get('access-control-allow-origin')).toBe(
+        'chrome-extension://abcdefghijklmnop'
+      )
+
+      const extRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/import-transcript', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'chrome-extension://abcdefghijklmnop',
+          },
+          body: JSON.stringify({
+            youtubeId: 'owfR2IAV-dk',
+            title: 'Dario Amodei Interview',
+            speakers: 'TIME',
+            cues: [
+              { start: 0, end: 4.5, text: 'Let us see how AI scales under the hood.' },
+              { start: 4.5, end: 9.2, text: 'Every model design comes with a trade-off.' },
+            ],
+          }),
+        })
+      )
+      expect(extRes.status).toBe(200)
+      const extData = (await extRes.json()) as {
+        ok?: boolean
+        meta?: { id: string; expressionCount: number }
+      }
+      expect(extData.ok).toBe(true)
+      expect(extData.meta?.id).toBe('owfR2IAV-dk')
+      expect(extData.meta?.expressionCount).toBeGreaterThanOrEqual(2)
+      expect(store.getVideoDataset('owfR2IAV-dk')?.segments.length).toBeGreaterThanOrEqual(1)
+
+      // 5. Delete video cascades cleanly
       const delOk = await app.handleRequest(
         new Request('http://127.0.0.1/api/videos/delete', {
           method: 'POST',
@@ -317,7 +357,7 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
         })
       )
       expect(delOk.status).toBe(200)
-      expect(store.listVideos()).toHaveLength(0)
+      expect(store.listVideos().some((v) => v.id === 'vidHttpTest1')).toBe(false)
     } finally {
       app.shutdown()
     }

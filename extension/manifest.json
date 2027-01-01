@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "EchoLab Companion — Send YouTube to EchoLab",
+  "short_name": "EchoLab",
+  "version": "1.0.0",
+  "description": "One-click import of YouTube video metadata & English transcripts from your logged-in browser directly into your local EchoLab Studio. Zero cookies.txt, zero yt-dlp.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "action": {
+    "default_title": "Send to EchoLab",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

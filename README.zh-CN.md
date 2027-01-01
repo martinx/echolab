@@ -83,6 +83,12 @@ docker compose up -d
 
 打开 **`http://localhost:5175`**，SQLite 数据卷与 TTS 缓存自动持久化，容器可通过 `http://host.docker.internal:11434/v1` 直连宿主机 Ollama。
 
+### Chrome / Arc / Edge 伴侣插件（`extension/`，免 `cookies.txt`、免系统权限、免 `yt-dlp`）
+
+如果当前代理节点被 YouTube 要求登录验证，或希望刷 YouTube 时一键直传：
+1. 在浏览器打开 `chrome://extensions/` → 开启右上角「开发者模式」→ 点「加载已解压的扩展程序」→ 选择项目内的 `extension/` 目录；
+2. 打开任意 YouTube 视频页面，点浏览器右上角 **EchoLab** 图标 → **「一键发送到 EchoLab」**，直接用当前已登录页面的英文字幕入库 SQLite 并自动跳转开始精听。
+
 ### 多模型 AI 隔离与离线学习包分发（`.echolab-pack.json`）
 
 - 所有 AI 解析（隐藏习语、词条精讲、整句拆解）按 **`模型 + 语言模式 + 切分时长`** 分区存在 SQLite 中，换模型或改切分时长不会覆盖旧模型结果，切回模型 1 瞬间恢复。
