@@ -16,6 +16,7 @@ import {
   Headphones,
   Layers,
   Loader2,
+  MessageCircle,
   Pause,
   Play,
   Plus,
@@ -28,6 +29,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  StickyNote,
   Trash2,
   Volume2,
   X,
@@ -36,7 +38,10 @@ import { FlashcardReviewModal } from './components/FlashcardReviewModal'
 import { InspectorPanel, type InspectedTerm } from './components/InspectorPanel'
 import { LibraryModal } from './components/LibraryModal'
 import { RecorderPanel } from './components/RecorderPanel'
+import { SelectionAskPopover } from './components/SelectionAskPopover'
 import { SettingsModal } from './components/SettingsModal'
+import { StudyNotesPane } from './components/StudyNotesPane'
+import { TutorPanel, type PendingTutorRequest } from './components/TutorPanel'
 import { YouTubePlayer, type YouTubePlayerHandle } from './components/YouTubePlayer'
 import type {
   AiBundleSummary,
@@ -50,6 +55,11 @@ import type {
   ExpressionItem,
   ExpressionOccurrence,
   Segment,
+  StudyNote,
+  StudyNoteTag,
+  TutorAnchorContext,
+  TutorSourceKind,
+  TutorThread,
   VideoAiBundle,
   VideoDataset,
   VideoMeta,
@@ -91,6 +101,17 @@ import { upsertDiscoveredExpressions } from './utils/lexicon'
 import { resolveActiveLoopRange, type LoopMode } from './utils/playbackLoop'
 import { findSegmentAtTime, shouldSyncSubtitleAtTime } from './utils/syncTime'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
+import {
+  buildTutorAnchorKey,
+  deleteStudyNote,
+  deleteTutorThread,
+  fetchStudyNotes,
+  fetchTutorThreads,
+  getTutorSourceLabel,
+  inferStudyNoteTag,
+  saveStudyNote,
+  saveTutorThread,
+} from './utils/tutorClient'
 import { playNaturalSpeech, setActiveSpeechPlaybackRate } from './utils/ttsPlayer'
 import {
   applySrsRating,
@@ -116,7 +137,7 @@ import {
 
 import { YOUTUBE_SPEED_OPTIONS } from './utils/playbackRate'
 
-type LeftTab = 'slices' | 'expressions' | 'wordbook'
+type LeftTab = 'slices' | 'expressions' | 'wordbook' | 'notes'
 
 const CATEGORY_META: Record<ExpressionCategory, { label: string; cls: string }> = {
   idiom: { label: '习语', cls: 'cat-idiom' },
@@ -234,6 +255,19 @@ export function App() {
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>({ kind: 'following' })
   const [noteInput, setNoteInput] = useState('')
   const [savedToast, setSavedToast] = useState<string | null>(null)
+
+  // Interactive Local-LLM Tutor & Persistent Study Notes (Phase 1 + Phase 2)
+  const [tutorThreads, setTutorThreads] = useState<TutorThread[]>([])
+  const [studyNotes, setStudyNotes] = useState<StudyNote[]>([])
+  const [tutorTabActive, setTutorTabActive] = useState(false)
+  const [tutorDrawerExpanded, setTutorDrawerExpanded] = useState(false)
+  const [tutorQuoteOverride, setTutorQuoteOverride] = useState<{
+    quote?: string
+    sourceKind: TutorSourceKind
+    segId?: string
+  } | null>(null)
+  const [pendingTutorRequest, setPendingTutorRequest] = useState<PendingTutorRequest | null>(null)
+  const tutorReqCounterRef = useRef(0)
 
   const [exprFilter, setExprFilter] = useState<ExpressionCategory | 'all'>('all')
   const [exprSearch, setExprSearch] = useState('')
@@ -1845,7 +1879,19 @@ export function App() {
         setLibraryOpen((v) => !v)
         return
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
+        setLibraryOpen(false)
+        setReviewOpen(false)
+        setSettingsOpen(false)
+        setTutorDrawerExpanded((v) => !v)
+        return
+      }
       if (e.key === 'Escape') {
+        if (tutorDrawerExpanded) {
+          setTutorDrawerExpanded(false)
+          return
+        }
         if (settingsOpen) setSettingsOpen(false)
         return
       }
@@ -1884,7 +1930,297 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [libraryOpen, reviewOpen, settingsOpen, activeSegment, playSegment, stepSegment])
+  }, [libraryOpen, reviewOpen, settingsOpen, tutorDrawerExpanded, activeSegment, playSegment, stepSegment])
+
+  // Load SQLite tutor threads for active video & all study notes
+  useEffect(() => {
+    let cancelled = false
+    void fetchStudyNotes().then((list) => {
+      if (!cancelled) setStudyNotes(list)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [reloadNonce])
+
+  useEffect(() => {
+    if (!dataset?.id) {
+      setTutorThreads([])
+      return
+    }
+    let cancelled = false
+    void fetchTutorThreads(dataset.id).then((list) => {
+      if (!cancelled) setTutorThreads(list)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [dataset?.id, reloadNonce])
+
+  const threadMsgCountBySeg = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const t of tutorThreads) {
+      if (t.segId && t.messages.length > 0) {
+        map.set(t.segId, (map.get(t.segId) || 0) + Math.ceil(t.messages.length / 2))
+      }
+    }
+    return map
+  }, [tutorThreads])
+
+  const noteCountBySeg = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const n of studyNotes) {
+      if (dataset && n.videoId === dataset.id && n.segId) {
+        map.set(n.segId, (map.get(n.segId) || 0) + 1)
+      }
+    }
+    return map
+  }, [studyNotes, dataset?.id])
+
+  const tutorAnchor = useMemo<TutorAnchorContext>(() => {
+    const segById = tutorQuoteOverride?.segId
+      ? dataset?.segments.find((s) => s.id === tutorQuoteOverride.segId) ?? activeSegment
+      : activeSegment
+    const sourceKind: TutorSourceKind = tutorQuoteOverride?.sourceKind || (inspected ? 'ai_explanation' : 'transcript')
+    return {
+      videoId: dataset?.id || '',
+      videoTitle: dataset?.title || '',
+      segId: segById?.id,
+      segTs: segById?.ts,
+      segStart: segById?.start,
+      sentence: segById?.text,
+      surroundingContext,
+      term: inspected?.term,
+      quote: tutorQuoteOverride?.quote,
+      sourceKind,
+      sourceLabel: getTutorSourceLabel(sourceKind),
+    }
+  }, [dataset, activeSegment, surroundingContext, inspected?.term, tutorQuoteOverride])
+
+  const activeTutorMsgCount = useMemo(() => {
+    const key = buildTutorAnchorKey(tutorAnchor)
+    const found = tutorThreads.find((t) => t.anchorKey === key)
+    return found ? Math.ceil(found.messages.length / 2) : 0
+  }, [tutorThreads, tutorAnchor])
+
+  const triggerTutorAsk = useCallback(
+    (params: {
+      quote?: string
+      sourceKind: TutorSourceKind
+      segId?: string
+      prompt?: string
+      autoSend?: boolean
+      expandDrawer?: boolean
+    }) => {
+      if (!dataset) return
+      const targetSeg = params.segId
+        ? dataset.segments.find((s) => s.id === params.segId) ?? activeSegment
+        : activeSegment
+      const nextAnchor: TutorAnchorContext = {
+        videoId: dataset.id,
+        videoTitle: dataset.title,
+        segId: targetSeg?.id,
+        segTs: targetSeg?.ts,
+        segStart: targetSeg?.start,
+        sentence: targetSeg?.text,
+        surroundingContext,
+        term: inspected?.term,
+        quote: params.quote,
+        sourceKind: params.sourceKind,
+        sourceLabel: getTutorSourceLabel(params.sourceKind),
+      }
+      setTutorQuoteOverride({
+        quote: params.quote,
+        sourceKind: params.sourceKind,
+        segId: targetSeg?.id,
+      })
+      if (params.expandDrawer) {
+        setTutorDrawerExpanded(true)
+      } else if (!tutorDrawerExpanded) {
+        setTutorTabActive(true)
+      }
+      tutorReqCounterRef.current += 1
+      setPendingTutorRequest({
+        id: tutorReqCounterRef.current,
+        anchor: nextAnchor,
+        prompt: params.prompt,
+        autoSend: params.autoSend,
+      })
+    },
+    [dataset, activeSegment, surroundingContext, inspected?.term, tutorDrawerExpanded]
+  )
+
+  const handleUpsertTutorThread = useCallback((thread: TutorThread) => {
+    setTutorThreads((prev) => {
+      const idx = prev.findIndex((t) => t.anchorKey === thread.anchorKey && t.videoId === thread.videoId)
+      if (idx >= 0) {
+        const next = [...prev]
+        next[idx] = thread
+        return next
+      }
+      return [thread, ...prev]
+    })
+    void saveTutorThread(thread).then((saved) => {
+      if (!saved) return
+      setTutorThreads((prev) =>
+        prev.map((t) => (t.anchorKey === saved.anchorKey && t.videoId === saved.videoId ? saved : t))
+      )
+    })
+  }, [])
+
+  const handleDeleteTutorThread = useCallback((threadId: string) => {
+    setTutorThreads((prev) => prev.filter((t) => t.id !== threadId))
+    void deleteTutorThread(threadId)
+    showToast('已清空本处追问历史')
+  }, [])
+
+  const handleSaveStudyNote = useCallback(
+    async (params: {
+      anchor: TutorAnchorContext
+      question?: string
+      content: string
+      tag: StudyNoteTag
+      model?: string
+    }): Promise<boolean> => {
+      const saved = await saveStudyNote({
+        videoId: params.anchor.videoId,
+        videoTitle: params.anchor.videoTitle,
+        segId: params.anchor.segId,
+        segTs: params.anchor.segTs,
+        segStart: params.anchor.segStart,
+        term: params.anchor.term,
+        quote: params.anchor.quote || params.anchor.sentence,
+        question: params.question,
+        content: params.content,
+        tag: params.tag,
+        sourceKind: params.anchor.sourceKind,
+        model: params.model,
+      })
+      if (saved) {
+        setStudyNotes((prev) => [saved, ...prev.filter((n) => n.id !== saved.id)])
+        showToast(`已收藏至学习笔记（#${saved.tag}）`)
+        return true
+      }
+      showToast('保存笔记失败，请检查本地服务连接')
+      return false
+    },
+    []
+  )
+
+  const handleDeleteStudyNote = useCallback((noteId: string) => {
+    setStudyNotes((prev) => prev.filter((n) => n.id !== noteId))
+    void deleteStudyNote(noteId)
+    showToast('已删除学习笔记')
+  }, [])
+
+  const handleAppendTutorToWordbook = useCallback(
+    (params: { term: string; content: string; anchor: TutorAnchorContext }) => {
+      const cleanTerm = params.term.trim().slice(0, 64)
+      if (!cleanTerm) return
+      const distilled = params.content.replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/\*\*/g, '').trim()
+      const snippet = distilled.length > 260 ? `${distilled.slice(0, 260)}…` : distilled
+      const now = Date.now()
+      const ctx =
+        params.anchor.segId && params.anchor.sentence
+          ? {
+              videoId: params.anchor.videoId,
+              segId: params.anchor.segId,
+              ts: params.anchor.segTs || '00:00',
+              start: params.anchor.segStart ?? 0,
+              text: params.anchor.sentence,
+            }
+          : null
+
+      setWordbook((prev) => {
+        const idx = prev.findIndex((w) => w.term.toLowerCase() === cleanTerm.toLowerCase())
+        if (idx >= 0) {
+          const cur = prev[idx]
+          const mergedZh = cur.zh ? `${cur.zh}\n— ${snippet}` : snippet
+          const mergedCtx =
+            ctx && !cur.contexts.some((c) => c.videoId === ctx.videoId && c.segId === ctx.segId)
+              ? [ctx, ...cur.contexts].slice(0, 4)
+              : cur.contexts
+          const next = [...prev]
+          next[idx] = { ...cur, zh: mergedZh, contexts: mergedCtx }
+          return next
+        }
+        const entry: WordbookEntry = {
+          id: `wb_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          term: cleanTerm,
+          group: saveGroup || wordGroups[0]?.id || 'idioms',
+          zh: snippet,
+          en: params.anchor.quote || '',
+          contexts: ctx ? [ctx] : [],
+          addedAt: now,
+          reviewCount: 0,
+          intervalDays: 1,
+          nextReviewAt: now,
+        }
+        return [entry, ...prev]
+      })
+      showToast(`已同步「${cleanTerm}」到词本备注`)
+    },
+    [saveGroup, wordGroups]
+  )
+
+  const handleCreateFlashcardFromTutor = useCallback(
+    (params: {
+      term: string
+      question?: string
+      content: string
+      anchor: TutorAnchorContext
+    }) => {
+      const cleanTerm = params.term.trim().slice(0, 64)
+      if (!cleanTerm) return
+      const distilled = params.content.replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/\*\*/g, '').trim()
+      const answerBody = distilled.length > 420 ? `${distilled.slice(0, 420)}…` : distilled
+      const now = Date.now()
+      const ctx =
+        params.anchor.segId && params.anchor.sentence
+          ? {
+              videoId: params.anchor.videoId,
+              segId: params.anchor.segId,
+              ts: params.anchor.segTs || '00:00',
+              start: params.anchor.segStart ?? 0,
+              text: params.anchor.sentence,
+            }
+          : null
+
+      setWordbook((prev) => {
+        const idx = prev.findIndex((w) => w.term.toLowerCase() === cleanTerm.toLowerCase())
+        if (idx >= 0) {
+          const cur = prev[idx]
+          const next = [...prev]
+          next[idx] = {
+            ...cur,
+            zh: answerBody,
+            en: params.question || cur.en,
+            nextReviewAt: now, // Due immediately for SRS review!
+            contexts:
+              ctx && !cur.contexts.some((c) => c.videoId === ctx.videoId && c.segId === ctx.segId)
+                ? [ctx, ...cur.contexts].slice(0, 4)
+                : cur.contexts,
+          }
+          return next
+        }
+        const entry: WordbookEntry = {
+          id: `fc_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          term: cleanTerm,
+          group: saveGroup || wordGroups[0]?.id || 'idioms',
+          zh: answerBody,
+          en: params.question || params.anchor.quote || '',
+          contexts: ctx ? [ctx] : [],
+          addedAt: now,
+          reviewCount: 0,
+          intervalDays: 1,
+          nextReviewAt: now,
+        }
+        return [entry, ...prev]
+      })
+      showToast(`已生成 SRS 复习闪卡「${cleanTerm}」，点顶部「闪卡复习」即可开练`)
+    },
+    [saveGroup, wordGroups]
+  )
 
   function handleAddWordGroup(label: string, color?: string) {
     const trimmed = label.trim()
@@ -2195,6 +2531,15 @@ export function App() {
           </button>
 
           <button
+            className={`btn ${tutorDrawerExpanded ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setTutorDrawerExpanded((v) => !v)}
+            title={`随时打开${getAiAssistantLabel(settings)}宽屏追问抽屉 (快捷键 ⌘J)`}
+          >
+            <Sparkles size={14} /> 问{getAiAssistantLabel(settings)}
+            <span className="kbd-mini">⌘J</span>
+          </button>
+
+          <button
             className="btn btn-review"
             onClick={() => setReviewOpen(true)}
             title="按语境挖空 + 原声闪卡复习词本"
@@ -2347,25 +2692,32 @@ export function App() {
               </div>
             </button>
 
-            <div className="tab-strip">
+            <div className="tab-strip tab-strip-4">
               <button
                 className={leftTab === 'slices' ? 'tab active' : 'tab'}
                 onClick={() => setLeftTab('slices')}
                 title={`当前按 ${formatSliceDurationLabel(settings.targetSliceSeconds)} 切分，可在右上角「设置」中调整`}
               >
-                切分 ({effectiveSlices.length})
+                切分({effectiveSlices.length})
               </button>
               <button
                 className={leftTab === 'expressions' ? 'tab active' : 'tab'}
                 onClick={() => setLeftTab('expressions')}
               >
-                习语库 ({dataset.expressionCount})
+                习语({dataset.expressionCount})
               </button>
               <button
                 className={leftTab === 'wordbook' ? 'tab active' : 'tab'}
                 onClick={() => setLeftTab('wordbook')}
               >
-                词本 ({wordbook.length})
+                词本({wordbook.length})
+              </button>
+              <button
+                className={leftTab === 'notes' ? 'tab active' : 'tab'}
+                onClick={() => setLeftTab('notes')}
+                title="查看并导出本机保存的精听与追问笔记"
+              >
+                笔记({studyNotes.filter((n) => n.videoId === dataset.id).length})
               </button>
             </div>
 
@@ -2589,6 +2941,51 @@ export function App() {
                   )}
                 </div>
               </div>
+            )}
+
+            {leftTab === 'notes' && (
+              <StudyNotesPane
+                notes={studyNotes}
+                currentVideoId={dataset.id}
+                currentVideoTitle={dataset.title}
+                settings={settings}
+                onJumpToNote={(note) => {
+                  if (note.segId) {
+                    jumpToSegmentById(note.segId, note.videoId)
+                  }
+                }}
+                onFollowUpNote={(note) => {
+                  if (note.segId && note.videoId === dataset.id) {
+                    jumpToSegmentById(note.segId, note.videoId)
+                  }
+                  triggerTutorAsk({
+                    quote: note.quote || note.content.slice(0, 140),
+                    sourceKind: note.sourceKind || 'ai_explanation',
+                    segId: note.videoId === dataset.id ? note.segId : undefined,
+                    autoSend: false,
+                    expandDrawer: true,
+                  })
+                }}
+                onNoteToFlashcard={(note) => {
+                  handleCreateFlashcardFromTutor({
+                    term: note.term || note.question?.slice(0, 36) || note.tag,
+                    question: note.question,
+                    content: note.content,
+                    anchor: {
+                      videoId: note.videoId,
+                      videoTitle: note.videoTitle || dataset.title,
+                      segId: note.segId,
+                      segTs: note.segTs,
+                      segStart: note.segStart,
+                      sentence: note.quote,
+                      term: note.term,
+                      quote: note.quote,
+                      sourceKind: note.sourceKind || 'general',
+                    },
+                  })
+                }}
+                onDeleteNote={handleDeleteStudyNote}
+              />
             )}
 
             {/* Video-level SQLite AI Local Pack & Preloader Card (Left Sidebar Footer) */}
@@ -2987,6 +3384,8 @@ export function App() {
                       else segRowRefs.current.delete(seg.id)
                     }}
                     className={`seg-row ${isActive ? 'active' : ''}`}
+                    data-tutor-source="transcript"
+                    data-seg-id={seg.id}
                     onClick={() => {
                       const sel = window.getSelection()?.toString().trim()
                       if (sel && sel.length >= 2) return
@@ -3008,6 +3407,34 @@ export function App() {
                       <span className="seg-idx">#{idx + 1}</span>
                       <span className="seg-ts">{seg.ts}</span>
                       <span className="seg-speaker">{seg.speaker}</span>
+                      {(threadMsgCountBySeg.get(seg.id) ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          className="seg-tutor-badge"
+                          title="此句有已保存的 AI 追问记录，点击展开继续聊"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setActiveSegId(seg.id)
+                            setTutorQuoteOverride({ sourceKind: 'transcript', segId: seg.id })
+                            setTutorTabActive(true)
+                          }}
+                        >
+                          <MessageCircle size={10} /> {threadMsgCountBySeg.get(seg.id)}
+                        </button>
+                      )}
+                      {(noteCountBySeg.get(seg.id) ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          className="seg-note-badge"
+                          title="此句已收藏学习笔记，点击查看"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setLeftTab('notes')
+                          }}
+                        >
+                          <StickyNote size={10} /> {noteCountBySeg.get(seg.id)}
+                        </button>
+                      )}
                       {activePace && (
                         <span
                           className={`seg-dub-pace-pill ${
@@ -3189,9 +3616,119 @@ export function App() {
               onInspectExpression={(ex) => inspectExpression(ex, { pin: true })}
               onRetryLookup={triggerDictionaryLookup}
               onOpenSettings={() => setSettingsOpen(true)}
+              tutorTabActive={tutorTabActive && !tutorDrawerExpanded}
+              tutorMessageCount={activeTutorMsgCount}
+              onActivateTutorTab={(active) => {
+                setTutorTabActive(active)
+                if (active) setTutorDrawerExpanded(false)
+              }}
+              onQuickAskTutor={(params) =>
+                triggerTutorAsk({
+                  quote: params.quote,
+                  sourceKind: params.sourceKind,
+                  prompt: params.prompt,
+                  autoSend: params.autoSend,
+                })
+              }
+              tutorSlot={
+                !tutorDrawerExpanded ? (
+                  <TutorPanel
+                    anchor={tutorAnchor}
+                    settings={settings}
+                    threads={tutorThreads}
+                    pendingRequest={pendingTutorRequest}
+                    expanded={false}
+                    onToggleExpand={() => setTutorDrawerExpanded(true)}
+                    onConsumePendingRequest={(id) =>
+                      setPendingTutorRequest((cur) => (cur?.id === id ? null : cur))
+                    }
+                    onUpsertThread={handleUpsertTutorThread}
+                    onDeleteThread={handleDeleteTutorThread}
+                    onSaveNote={handleSaveStudyNote}
+                    onAppendToWordbook={handleAppendTutorToWordbook}
+                    onCreateFlashcard={handleCreateFlashcardFromTutor}
+                    onJumpToSegment={(segId) => jumpToSegmentById(segId)}
+                    onClearQuote={() => setTutorQuoteOverride(null)}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                  />
+                ) : null
+              }
             />
           </aside>
         </main>
+      )}
+
+      {/* Global "Select Anything on Page -> Ask Local AI / Slow Read / Save Note" Floating Popover */}
+      {dataset && (
+        <SelectionAskPopover
+          settings={settings}
+          disabled={libraryOpen || reviewOpen || settingsOpen}
+          onAskSelection={(params) =>
+            triggerTutorAsk({
+              quote: params.quote,
+              sourceKind: params.sourceKind,
+              segId: params.segId,
+              prompt: params.prompt,
+              autoSend: params.autoSend,
+            })
+          }
+          onSaveSelectionAsNote={(params) => {
+            const targetSeg = params.segId
+              ? dataset.segments.find((s) => s.id === params.segId) ?? activeSegment
+              : activeSegment
+            void handleSaveStudyNote({
+              anchor: {
+                videoId: dataset.id,
+                videoTitle: dataset.title,
+                segId: targetSeg?.id,
+                segTs: targetSeg?.ts,
+                segStart: targetSeg?.start,
+                sentence: targetSeg?.text,
+                term: inspected?.term,
+                quote: params.quote,
+                sourceKind: params.sourceKind,
+              },
+              content: params.quote,
+              tag: inferStudyNoteTag('', params.quote, params.sourceKind),
+            })
+          }}
+        />
+      )}
+
+      {/* Expanded Frosted-Glass Slide-Over Tutor Drawer (⌘J) */}
+      {dataset && tutorDrawerExpanded && (
+        <div
+          className="tutor-drawer-backdrop"
+          onClick={() => setTutorDrawerExpanded(false)}
+        >
+          <div
+            className="tutor-drawer-shell"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <TutorPanel
+              anchor={tutorAnchor}
+              settings={settings}
+              threads={tutorThreads}
+              pendingRequest={pendingTutorRequest}
+              expanded={true}
+              onToggleExpand={() => {
+                setTutorDrawerExpanded(false)
+                setTutorTabActive(true)
+              }}
+              onConsumePendingRequest={(id) =>
+                setPendingTutorRequest((cur) => (cur?.id === id ? null : cur))
+              }
+              onUpsertThread={handleUpsertTutorThread}
+              onDeleteThread={handleDeleteTutorThread}
+              onSaveNote={handleSaveStudyNote}
+              onAppendToWordbook={handleAppendTutorToWordbook}
+              onCreateFlashcard={handleCreateFlashcardFromTutor}
+              onJumpToSegment={(segId) => jumpToSegmentById(segId)}
+              onClearQuote={() => setTutorQuoteOverride(null)}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          </div>
+        </div>
       )}
 
       {/* Cmd+K Video Library Modal */}

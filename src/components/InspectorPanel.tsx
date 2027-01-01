@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -10,12 +10,15 @@ import {
   Link2,
   ListVideo,
   Loader2,
+  MessageCircle,
   Pin,
   Plus,
   RefreshCw,
+  Send,
   Sparkles,
   Trash2,
   Volume2,
+  Waves,
   X,
 } from 'lucide-react'
 import type {
@@ -29,6 +32,7 @@ import type {
   ExpressionItem,
   ExpressionOccurrence,
   Segment,
+  TutorSourceKind,
   VideoAiBundle,
   WordbookEntry,
 } from '../types'
@@ -71,7 +75,7 @@ export interface InspectedTerm {
   dictionary?: DictionaryLookupResult | null
 }
 
-type InspectorTab = 'contexts' | 'ai' | 'meanings' | 'idioms' | 'notes'
+type InspectorTab = 'contexts' | 'ai' | 'meanings' | 'idioms' | 'notes' | 'tutor'
 
 const POS_ZH: Record<string, string> = {
   noun: '名词 n.',
@@ -121,6 +125,16 @@ interface Props {
   onInspectExpression: (expr: ExpressionItem) => void
   onRetryLookup: (term: string) => void
   onOpenSettings: () => void
+  tutorTabActive?: boolean
+  tutorMessageCount?: number
+  tutorSlot?: ReactNode
+  onActivateTutorTab?: (active: boolean) => void
+  onQuickAskTutor?: (params: {
+    prompt?: string
+    sourceKind: TutorSourceKind
+    quote?: string
+    autoSend?: boolean
+  }) => void
 }
 
 function highlightTermInSentence(text: string, term: string) {
@@ -172,9 +186,15 @@ export function InspectorPanel({
   onInspectExpression,
   onRetryLookup,
   onOpenSettings,
+  tutorTabActive = false,
+  tutorMessageCount = 0,
+  tutorSlot,
+  onActivateTutorTab,
+  onQuickAskTutor,
 }: Props) {
   const followMode = inspectorMode.kind === 'following'
   const [activeTab, setActiveTab] = useState<InspectorTab>('contexts')
+  const [quickFollowInput, setQuickFollowInput] = useState('')
   const [editorOpen, setEditorOpen] = useState(false)
   const [aiAnalysis, setAiAnalysis] = useState<AiTermAnalysis | null>(null)
   const [aiIsOfflineFallback, setAiIsOfflineFallback] = useState(false)
@@ -636,6 +656,92 @@ export function InspectorPanel({
     collocations.length +
     (inspected?.dictionary?.synonyms?.length || 0)
 
+  const effectiveTab: InspectorTab = tutorTabActive ? 'tutor' : activeTab
+  const selectInspectorTab = (tab: InspectorTab) => {
+    if (tab === 'tutor') {
+      setActiveTab('tutor')
+      onActivateTutorTab?.(true)
+    } else {
+      setActiveTab(tab)
+      onActivateTutorTab?.(false)
+    }
+  }
+
+  const currentTabSourceKind = (): TutorSourceKind => {
+    if (!inspected) return 'transcript'
+    switch (effectiveTab) {
+      case 'ai':
+        return 'ai_explanation'
+      case 'meanings':
+        return 'dictionary'
+      case 'idioms':
+        return 'idiom'
+      case 'notes':
+        return 'pronunciation'
+      default:
+        return 'transcript'
+    }
+  }
+
+  const renderQuickAskFooter = () => {
+    if (!onQuickAskTutor || effectiveTab === 'tutor') return null
+    return (
+      <div className="ins-quick-ask-bar" data-tutor-ignore="true">
+        <button
+          type="button"
+          className="ins-quick-link-btn"
+          title={`让${assistantName}拆解当前句子/词条的连读与弱读`}
+          onClick={() =>
+            onQuickAskTutor({
+              sourceKind: 'pronunciation',
+              quote: inspected?.term || activeSegment?.text,
+              prompt: inspected?.term
+                ? `请拆解「${inspected.term}」在当前原句里的连读、吞音、弱读和重音节奏。`
+                : '请拆解当前原句里的连读、失去爆破、弱读和重音节奏，标出容易听糊的地方。',
+              autoSend: true,
+            })
+          }
+        >
+          <Waves size={12} /> 连读
+        </button>
+        <input
+          className="ins-quick-ask-input"
+          placeholder={`不懂继续问${assistantName}… (回车追问)`}
+          value={quickFollowInput}
+          onChange={(e) => setQuickFollowInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && quickFollowInput.trim()) {
+              e.preventDefault()
+              const q = quickFollowInput.trim()
+              setQuickFollowInput('')
+              onQuickAskTutor({
+                sourceKind: currentTabSourceKind(),
+                prompt: q,
+                autoSend: true,
+              })
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="ins-quick-send-btn"
+          title={`打开与${assistantName}的多轮追问 (⌘J)`}
+          onClick={() => {
+            const q = quickFollowInput.trim()
+            setQuickFollowInput('')
+            onQuickAskTutor({
+              sourceKind: currentTabSourceKind(),
+              prompt: q || undefined,
+              autoSend: Boolean(q),
+            })
+          }}
+        >
+          {quickFollowInput.trim() ? <Send size={12} /> : <MessageCircle size={12} />}
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div className="panel-card inspector-card">
       <div className="panel-header-row">
@@ -643,6 +749,17 @@ export function InspectorPanel({
           <Sparkles size={14} className="inline-icon" /> 划词 / 习语解析与词本
         </span>
         <div className="inspector-header-right">
+          {onActivateTutorTab && (
+            <button
+              type="button"
+              className={`follow-pill tutor-pill ${effectiveTab === 'tutor' ? 'active' : ''}`}
+              onClick={() => selectInspectorTab(effectiveTab === 'tutor' ? 'contexts' : 'tutor')}
+              title={`与${assistantName}多轮追问任何不懂的内容 (⌘J)`}
+            >
+              <MessageCircle size={11} />
+              追问{tutorMessageCount > 0 ? `(${tutorMessageCount})` : ''}
+            </button>
+          )}
           <button
             type="button"
             className={`follow-pill ${followMode ? 'following' : 'pinned'}`}
@@ -686,7 +803,9 @@ export function InspectorPanel({
         </div>
       )}
 
-      {!inspected ? (
+      {effectiveTab === 'tutor' && tutorSlot ? (
+        <div className="inspector-tab-body inspector-tutor-wrap">{tutorSlot}</div>
+      ) : !inspected ? (
         activeSegment ? (
           /* Mode 1 Sentence Spotlight: shown automatically when current sentence has no matched idiom */
           <div className="inspector-tab-body inspector-scroll">
@@ -697,7 +816,9 @@ export function InspectorPanel({
               </span>
             </div>
 
-            <div className="spotlight-sentence">{activeSegment.text}</div>
+            <div className="spotlight-sentence" data-tutor-source="transcript" data-seg-id={activeSegment.id}>
+              {activeSegment.text}
+            </div>
 
             {sentenceKeyWords.length > 0 && (
               <div className="sub-section">
@@ -752,7 +873,7 @@ export function InspectorPanel({
                 </div>
               ) : sentAi ? (
                 <>
-                  <div className="sense-card sense-card-ai">
+                  <div className="sense-card sense-card-ai" data-tutor-source="translation">
                     <div className="sense-card-label" title={`底层模型：${sentAi.model}`}>
                       {assistantName} · 地道意译
                       {sentAiLoading
@@ -764,13 +885,13 @@ export function InspectorPanel({
                     <div className="sense-zh">{sentAi.translationZh}</div>
                   </div>
                   {sentAi.structureBreakdown && (
-                    <div className="sense-card">
+                    <div className="sense-card" data-tutor-source="ai_explanation">
                       <div className="ai-sub-label">意群断句与主干</div>
                       <div className="ai-body-text">{sentAi.structureBreakdown}</div>
                     </div>
                   )}
                   {sentAi.listeningTraps && (
-                    <div className="sense-card">
+                    <div className="sense-card" data-tutor-source="pronunciation">
                       <div className="ai-sub-label">连读与弱读听辨提醒</div>
                       <div className="ai-body-text">{sentAi.listeningTraps}</div>
                     </div>
@@ -960,44 +1081,44 @@ export function InspectorPanel({
 
           {savedToast && <div className="toast-ok">{savedToast}</div>}
 
-          {/* 5-Tab Learning Switcher */}
+          {/* 6-Tab Learning Switcher */}
           <div className="inspector-tabs">
             <button
               type="button"
-              className={activeTab === 'contexts' ? 'ins-tab active' : 'ins-tab'}
-              onClick={() => setActiveTab('contexts')}
+              className={effectiveTab === 'contexts' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => selectInspectorTab('contexts')}
               title="全片出现语境"
             >
               <ListVideo size={11} /> 语境({inspected.occurrences.length})
             </button>
             <button
               type="button"
-              className={activeTab === 'ai' ? 'ins-tab ins-tab-ai active' : 'ins-tab ins-tab-ai'}
-              onClick={() => setActiveTab('ai')}
+              className={effectiveTab === 'ai' ? 'ins-tab ins-tab-ai active' : 'ins-tab ins-tab-ai'}
+              onClick={() => selectInspectorTab('ai')}
               title={`本机 AI 模型 (${settings.aiModel}) 结合原句深度精讲`}
             >
               <Bot size={11} /> AI精讲
             </button>
             <button
               type="button"
-              className={activeTab === 'meanings' ? 'ins-tab active' : 'ins-tab'}
-              onClick={() => setActiveTab('meanings')}
+              className={effectiveTab === 'meanings' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => selectInspectorTab('meanings')}
               title="全词性词典释义"
             >
               <BookOpenText size={11} /> 释义{totalMeaningCount > 0 ? `(${totalMeaningCount})` : ''}
             </button>
             <button
               type="button"
-              className={activeTab === 'idioms' ? 'ins-tab active' : 'ins-tab'}
-              onClick={() => setActiveTab('idioms')}
+              className={effectiveTab === 'idioms' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => selectInspectorTab('idioms')}
               title="相关习语、搭配与近反义词"
             >
               <Sparkles size={11} /> 习语{idiomBadgeCount > 0 ? `(${idiomBadgeCount})` : ''}
             </button>
             <button
               type="button"
-              className={activeTab === 'notes' ? 'ins-tab active' : 'ins-tab'}
-              onClick={() => setActiveTab('notes')}
+              className={effectiveTab === 'notes' ? 'ins-tab active' : 'ins-tab'}
+              onClick={() => selectInspectorTab('notes')}
               title="词形、连读提示与外部词典"
             >
               <Languages size={11} /> 听辨
@@ -1005,8 +1126,8 @@ export function InspectorPanel({
           </div>
 
           {/* TAB 1: Full-Video Context Occurrences */}
-          {activeTab === 'contexts' && (
-            <div className="inspector-tab-body">
+          {effectiveTab === 'contexts' && (
+            <div className="inspector-tab-body" data-tutor-source="transcript">
               <div className="occ-list">
                 {inspected.occurrences.slice(0, 50).map((occ, i) => (
                   <button
@@ -1029,8 +1150,8 @@ export function InspectorPanel({
           )}
 
           {/* TAB 2: Local / Cloud LLM Context Deep-Dive */}
-          {activeTab === 'ai' && (
-            <div className="inspector-tab-body inspector-scroll">
+          {effectiveTab === 'ai' && (
+            <div className="inspector-tab-body inspector-scroll" data-tutor-source="ai_explanation">
               <div className="ai-bar-meta">
                 <span
                   className="ai-model-pill"
@@ -1205,8 +1326,8 @@ export function InspectorPanel({
           )}
 
           {/* TAB 2: Multi-POS Semantic Definitions & Examples */}
-          {activeTab === 'meanings' && (
-            <div className="inspector-tab-body inspector-scroll">
+          {effectiveTab === 'meanings' && (
+            <div className="inspector-tab-body inspector-scroll" data-tutor-source="dictionary">
               {(inspected.zh || inspected.en) && (
                 <div className="sense-card sense-card-highlight">
                   <div className="sense-card-label">本片 / 工程语境核心义</div>
@@ -1272,8 +1393,8 @@ export function InspectorPanel({
           )}
 
           {/* TAB 3: Idioms, Video Collocations, Synonyms & Antonyms */}
-          {activeTab === 'idioms' && (
-            <div className="inspector-tab-body inspector-scroll">
+          {effectiveTab === 'idioms' && (
+            <div className="inspector-tab-body inspector-scroll" data-tutor-source="idiom">
               <div className="sub-section">
                 <div className="sub-section-title">高频习语与工程固定搭配</div>
                 {relatedIdioms.length > 0 ? (
@@ -1383,8 +1504,8 @@ export function InspectorPanel({
           )}
 
           {/* TAB 4: Morphology, Pronunciation & Deep External References */}
-          {activeTab === 'notes' && structure && (
-            <div className="inspector-tab-body inspector-scroll">
+          {effectiveTab === 'notes' && structure && (
+            <div className="inspector-tab-body inspector-scroll" data-tutor-source="pronunciation">
               {/* Phonetics & Accents */}
               <div className="sub-section">
                 <div className="sub-section-title">音标与多口音发音</div>
@@ -1487,6 +1608,8 @@ export function InspectorPanel({
           )}
         </>
       )}
+
+      {renderQuickAskFooter()}
     </div>
   )
 }

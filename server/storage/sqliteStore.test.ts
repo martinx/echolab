@@ -731,6 +731,90 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       ).json()) as { configured?: boolean }
       expect(stAfter.configured).toBe(false)
 
+      // 6b. Interactive Tutor Threads & Study Notes persistence (/api/tutor/threads & /api/notes)
+      const saveThreadRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/tutor/threads', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            videoId: 'vidHttpTest1',
+            anchorKey: 'seg:s0000',
+            segId: 's0000',
+            segTs: '00:00',
+            term: 'under the hood',
+            title: '00:00 · 连读追问',
+            messages: [
+              { id: 'u1', role: 'user', content: '这里怎么连读？', createdAt: 1000 },
+              {
+                id: 'a1',
+                role: 'assistant',
+                content: '[[under the hood]] 中 the 弱读为 /ðə/。',
+                model: 'qwen3.5:9b',
+                createdAt: 1001,
+              },
+            ],
+          }),
+        })
+      )
+      expect(saveThreadRes.status).toBe(200)
+      const listThreadsRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/tutor/threads?videoId=vidHttpTest1')
+      )
+      expect(listThreadsRes.status).toBe(200)
+      const threadsJson = (await listThreadsRes.json()) as {
+        ok?: boolean
+        threads?: Array<{ id: string; anchorKey: string; messages: unknown[] }>
+      }
+      expect(threadsJson.ok).toBe(true)
+      expect(threadsJson.threads?.length).toBe(1)
+      expect(threadsJson.threads?.[0].messages.length).toBe(2)
+
+      const delThreadRes = await app.handleRequest(
+        new Request(`http://127.0.0.1/api/tutor/threads/${threadsJson.threads![0].id}`, {
+          method: 'DELETE',
+        })
+      )
+      expect(delThreadRes.status).toBe(200)
+      expect(store.listTutorThreads('vidHttpTest1').length).toBe(0)
+
+      const saveNoteRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/notes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            videoId: 'vidHttpTest1',
+            videoTitle: 'HTTP API Test',
+            segId: 's0000',
+            segTs: '00:00',
+            term: 'under the hood',
+            quote: 'Let us look under the hood.',
+            question: '怎么连读？',
+            content: '[[under the hood]] 连读拆解',
+            tag: '连读发音',
+            model: 'qwen3.5:9b',
+          }),
+        })
+      )
+      expect(saveNoteRes.status).toBe(200)
+      const listNotesRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/notes?videoId=vidHttpTest1')
+      )
+      const notesJson = (await listNotesRes.json()) as {
+        ok?: boolean
+        notes?: Array<{ id: string; tag: string; content: string }>
+      }
+      expect(notesJson.ok).toBe(true)
+      expect(notesJson.notes?.length).toBe(1)
+      expect(notesJson.notes?.[0].tag).toBe('连读发音')
+
+      const delNoteRes = await app.handleRequest(
+        new Request(`http://127.0.0.1/api/notes/${notesJson.notes![0].id}`, {
+          method: 'DELETE',
+        })
+      )
+      expect(delNoteRes.status).toBe(200)
+      expect(store.listStudyNotes('vidHttpTest1').length).toBe(0)
+
       // 7. Delete video cascades cleanly
       const delOk = await app.handleRequest(
         new Request('http://127.0.0.1/api/videos/delete', {

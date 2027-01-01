@@ -14,9 +14,17 @@ interface Props {
   onPlayContext: (videoId: string, segId: string) => void
 }
 
-function maskTermInSentence(sentence: string, term: string): string {
+function formatFlashcardBody(raw: string): string {
+  return (raw || '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/\*\*/g, '').trim()
+}
+
+function maskTermInSentence(sentence: string, term: string): { text: string; masked: boolean } {
   const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return sentence.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '________')
+  const rx = new RegExp(`\\b${escaped}\\b`, 'gi')
+  if (rx.test(sentence)) {
+    return { text: sentence.replace(rx, '________'), masked: true }
+  }
+  return { text: sentence, masked: false }
 }
 
 export function FlashcardReviewModal({
@@ -85,9 +93,19 @@ export function FlashcardReviewModal({
 
               {primaryCtx ? (
                 <div className="fc-context-box">
-                  <div className="fc-sentence">
-                    {revealed ? primaryCtx.text : maskTermInSentence(primaryCtx.text, card.term)}
-                  </div>
+                  {(() => {
+                    const masked = maskTermInSentence(primaryCtx.text, card.term)
+                    return (
+                      <>
+                        {!revealed && !masked.masked && (
+                          <div className="fc-prompt-pill">回想要点：{card.term}</div>
+                        )}
+                        <div className="fc-sentence">
+                          {revealed ? primaryCtx.text : masked.text}
+                        </div>
+                      </>
+                    )
+                  })()}
                   <div className="fc-audio-row">
                     <button
                       className="btn btn-ghost"
@@ -134,8 +152,16 @@ export function FlashcardReviewModal({
                       <Volume2 size={14} /> 拟真发音
                     </button>
                   </div>
-                  {card.zh && <div className="fc-zh">{card.zh}</div>}
-                  {card.en && <div className="fc-en">{card.en}</div>}
+                  {card.zh && (
+                    <div className="fc-zh" style={{ whiteSpace: 'pre-line' }}>
+                      {formatFlashcardBody(card.zh)}
+                    </div>
+                  )}
+                  {card.en && (
+                    <div className="fc-en" style={{ whiteSpace: 'pre-line' }}>
+                      {formatFlashcardBody(card.en)}
+                    </div>
+                  )}
 
                   <div className="fc-rating-label">掌握程度（决定下次复习间隔）：</div>
                   <div className="fc-rating-grid">

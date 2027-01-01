@@ -7,6 +7,9 @@ import type {
   AiSentenceAnalysis,
   AiTermAnalysis,
   EchoLabOfflinePack,
+  StudyNoteTag,
+  TutorMessage,
+  TutorSourceKind,
   VideoDataset,
   VideoMeta,
   VideoSourceMetadata,
@@ -1545,6 +1548,94 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         return jsonResponse(out, out.ok ? 200 : 502)
       }
 
+      // Interactive Tutor Threads & Persistent Study Notes (SQLite)
+      if (pathname === '/api/tutor/threads') {
+        if (req.method === 'GET') {
+          const videoId = String(url.searchParams.get('videoId') || '').trim()
+          if (!videoId) return jsonResponse({ ok: false, error: '缺少 videoId 参数' }, 400)
+          return jsonResponse({ ok: true, threads: store.listTutorThreads(videoId) })
+        }
+        if (req.method === 'PUT' || req.method === 'POST') {
+          const payload = await readJsonBody(req)
+          const videoId = String(payload.videoId || '').trim()
+          const anchorKey = String(payload.anchorKey || '').trim()
+          const messages = Array.isArray(payload.messages) ? (payload.messages as TutorMessage[]) : []
+          if (!videoId || !anchorKey) {
+            return jsonResponse({ ok: false, error: '缺少 videoId 或 anchorKey' }, 400)
+          }
+          const thread = store.upsertTutorThread({
+            id: typeof payload.id === 'string' ? payload.id : undefined,
+            videoId,
+            anchorKey,
+            segId: typeof payload.segId === 'string' ? payload.segId : undefined,
+            segTs: typeof payload.segTs === 'string' ? payload.segTs : undefined,
+            term: typeof payload.term === 'string' ? payload.term : undefined,
+            title: String(payload.title || anchorKey).slice(0, 120),
+            messages,
+          })
+          return jsonResponse({ ok: true, thread })
+        }
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+      }
+
+      const tutorThreadDelMatch = pathname.match(/^\/api\/tutor\/threads\/([^/]+)$/)
+      if (tutorThreadDelMatch) {
+        if (req.method !== 'DELETE') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const threadId = decodeURIComponent(tutorThreadDelMatch[1])
+        const deleted = store.deleteTutorThread(threadId)
+        return jsonResponse({ ok: true, deleted })
+      }
+
+      if (pathname === '/api/notes') {
+        if (req.method === 'GET') {
+          const videoId = String(url.searchParams.get('videoId') || '').trim() || undefined
+          return jsonResponse({ ok: true, notes: store.listStudyNotes(videoId) })
+        }
+        if (req.method === 'POST' || req.method === 'PUT') {
+          const payload = await readJsonBody(req)
+          const videoId = String(payload.videoId || '').trim()
+          const content = String(payload.content || '').trim()
+          if (!videoId || !content) {
+            return jsonResponse({ ok: false, error: '缺少 videoId 或笔记正文' }, 400)
+          }
+          const allowedTags: StudyNoteTag[] = [
+            '连读发音',
+            '地道表达',
+            '语法结构',
+            '文化语境',
+            '易混辨析',
+            '通用笔记',
+          ]
+          const rawTag = String(payload.tag || '通用笔记') as StudyNoteTag
+          const tag = allowedTags.includes(rawTag) ? rawTag : '通用笔记'
+          const note = store.upsertStudyNote({
+            id: typeof payload.id === 'string' ? payload.id : undefined,
+            videoId,
+            videoTitle: typeof payload.videoTitle === 'string' ? payload.videoTitle.slice(0, 180) : undefined,
+            segId: typeof payload.segId === 'string' ? payload.segId : undefined,
+            segTs: typeof payload.segTs === 'string' ? payload.segTs : undefined,
+            segStart: Number.isFinite(Number(payload.segStart)) ? Number(payload.segStart) : undefined,
+            term: typeof payload.term === 'string' ? payload.term.slice(0, 100) : undefined,
+            quote: typeof payload.quote === 'string' ? payload.quote.slice(0, 500) : undefined,
+            question: typeof payload.question === 'string' ? payload.question.slice(0, 300) : undefined,
+            content: content.slice(0, 8000),
+            tag,
+            sourceKind: typeof payload.sourceKind === 'string' ? (payload.sourceKind as TutorSourceKind) : undefined,
+            model: typeof payload.model === 'string' ? payload.model.slice(0, 80) : undefined,
+          })
+          return jsonResponse({ ok: true, note })
+        }
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+      }
+
+      const noteDelMatch = pathname.match(/^\/api\/notes\/([^/]+)$/)
+      if (noteDelMatch) {
+        if (req.method !== 'DELETE') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const noteId = decodeURIComponent(noteDelMatch[1])
+        const deleted = store.deleteStudyNote(noteId)
+        return jsonResponse({ ok: true, deleted })
+      }
+
       if (pathname === '/api/ai/chat/stream') {
         if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
         const payload = await readJsonBody(req)
@@ -1583,7 +1674,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
                 num_predict: maxTokens,
               },
             }
-            if (isThinkingModel) nativeBody.think = false
+            if (isThinkingModel) nativeBody.think = Boolean(payload.think)
             if (payload.jsonMode) nativeBody.format = 'json'
             upstream = await fetch(`${ollamaOrigin}/api/chat`, {
               method: 'POST',
@@ -1746,7 +1837,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
                 num_predict: maxTokens,
               },
             }
-            if (isThinkingModel) nativeBody.think = false
+            if (isThinkingModel) nativeBody.think = Boolean(payload.think)
             if (payload.jsonMode) nativeBody.format = 'json'
             const upstream = await fetch(`${ollamaOrigin}/api/chat`, {
               method: 'POST',

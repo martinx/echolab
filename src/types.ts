@@ -283,3 +283,75 @@ export interface SpeechEvalResult {
   missedWords: string[]
   tips: string[]
 }
+
+export type TutorSourceKind =
+  | 'transcript'
+  | 'translation'
+  | 'ai_explanation'
+  | 'pronunciation'
+  | 'dictionary'
+  | 'idiom'
+  | 'retell'
+  | 'general'
+
+export interface TutorAnchorContext {
+  videoId: string
+  videoTitle: string
+  segId?: string
+  segTs?: string
+  segStart?: number
+  sentence?: string
+  surroundingContext?: string
+  term?: string
+  quote?: string
+  sourceKind: TutorSourceKind
+  sourceLabel?: string
+}
+
+export interface TutorMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  model?: string
+  createdAt: number
+  quote?: string
+  sourceKind?: TutorSourceKind
+}
+
+export interface TutorThread {
+  id: string
+  videoId: string
+  anchorKey: string
+  segId?: string
+  segTs?: string
+  term?: string
+  title: string
+  messages: TutorMessage[]
+  updatedAt: number
+}
+
+export type StudyNoteTag =
+  | '连读发音'
+  | '地道表达'
+  | '语法结构'
+  | '文化语境'
+  | '易混辨析'
+  | '通用笔记'
+
+export interface StudyNote {
+  id: string
+  videoId: string
+  videoTitle?: string
+  segId?: string
+  segTs?: string
+  segStart?: number
+  term?: string
+  quote?: string
+  question?: string
+  content: string
+  tag: StudyNoteTag
+  sourceKind?: TutorSourceKind
+  model?: string
+  createdAt: number
+  updatedAt: number
+}

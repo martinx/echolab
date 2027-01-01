@@ -5,6 +5,9 @@ import type {
   AiSentenceAnalysis,
   AiTermAnalysis,
   EchoLabOfflinePack,
+  StudyNote,
+  TutorMessage,
+  TutorThread,
   VideoAiBundle,
   VideoDataset,
   VideoMeta,
@@ -29,6 +32,33 @@ export interface UpsertAiItemInput {
   payload: AiDiscoveredExpression[] | AiTermAnalysis | AiSentenceAnalysis
 }
 
+export interface UpsertTutorThreadInput {
+  id?: string
+  videoId: string
+  anchorKey: string
+  segId?: string
+  segTs?: string
+  term?: string
+  title: string
+  messages: TutorMessage[]
+}
+
+export interface UpsertStudyNoteInput {
+  id?: string
+  videoId: string
+  videoTitle?: string
+  segId?: string
+  segTs?: string
+  segStart?: number
+  term?: string
+  quote?: string
+  question?: string
+  content: string
+  tag: StudyNote['tag']
+  sourceKind?: StudyNote['sourceKind']
+  model?: string
+}
+
 /**
  * Backend-agnostic persistence contract for EchoLab.
  * Current implementation: SqliteStore (`bun:sqlite`, zero external dependencies).
@@ -48,6 +78,14 @@ export interface StorageRepository {
   listAiSummaries(videoId: string): AiBundleSummary[]
   upsertAiItem(input: UpsertAiItemInput): AiBundleSummary
   deleteAiProfile(videoId: string, profileKey: string): boolean
+
+  listTutorThreads(videoId: string): TutorThread[]
+  upsertTutorThread(input: UpsertTutorThreadInput): TutorThread
+  deleteTutorThread(threadId: string): boolean
+
+  listStudyNotes(videoId?: string): StudyNote[]
+  upsertStudyNote(input: UpsertStudyNoteInput): StudyNote
+  deleteStudyNote(noteId: string): boolean
 
   exportOfflinePack(videoId: string, profileKeys?: string[]): EchoLabOfflinePack | null
   importOfflinePack(pack: EchoLabOfflinePack): VideoMeta

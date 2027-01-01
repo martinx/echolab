@@ -8,12 +8,22 @@ import type {
   AiSentenceAnalysis,
   AiTermAnalysis,
   EchoLabOfflinePack,
+  StudyNote,
+  StudyNoteTag,
+  TutorMessage,
+  TutorSourceKind,
+  TutorThread,
   VideoAiBundle,
   VideoDataset,
   VideoMeta,
   VideoSourceMetadata,
 } from '../../src/types'
-import type { StorageRepository, UpsertAiItemInput } from './repository'
+import type {
+  StorageRepository,
+  UpsertAiItemInput,
+  UpsertStudyNoteInput,
+  UpsertTutorThreadInput,
+} from './repository'
 import { cleanCaptionText } from '../../src/utils/transcriptParser'
 
 interface VideoRow {
@@ -115,6 +125,43 @@ export class SqliteStore implements StorageRepository {
 
       CREATE INDEX IF NOT EXISTS idx_ai_items_lookup
         ON ai_items(video_id, profile_key, item_type);
+
+      CREATE TABLE IF NOT EXISTS ai_threads (
+        id TEXT PRIMARY KEY,
+        video_id TEXT NOT NULL,
+        anchor_key TEXT NOT NULL,
+        seg_id TEXT,
+        seg_ts TEXT,
+        term TEXT,
+        title TEXT NOT NULL,
+        messages_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        UNIQUE(video_id, anchor_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ai_threads_video
+        ON ai_threads(video_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS study_notes (
+        id TEXT PRIMARY KEY,
+        video_id TEXT NOT NULL,
+        video_title TEXT,
+        seg_id TEXT,
+        seg_ts TEXT,
+        seg_start REAL,
+        term TEXT,
+        quote TEXT,
+        question TEXT,
+        content TEXT NOT NULL,
+        tag TEXT NOT NULL DEFAULT '通用笔记',
+        source_kind TEXT,
+        model TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_study_notes_video
+        ON study_notes(video_id, updated_at DESC);
     `)
 
     // Safe additive migration for rich source metadata (channel, publishDate, category, chapters, etc.)
@@ -720,6 +767,228 @@ export class SqliteStore implements StorageRepository {
     }
 
     return { importedVideos, importedProfiles }
+  }
+
+  listTutorThreads(videoId: string): TutorThread[] {
+    const rows = this.db
+      .query<
+        {
+          id: string
+          video_id: string
+          anchor_key: string
+          seg_id: string | null
+          seg_ts: string | null
+          term: string | null
+          title: string
+          messages_json: string
+          updated_at: number
+        },
+        [string]
+      >(
+        `
+        SELECT id, video_id, anchor_key, seg_id, seg_ts, term, title, messages_json, updated_at
+        FROM ai_threads
+        WHERE video_id = ?
+        ORDER BY updated_at DESC
+        `
+      )
+      .all(videoId)
+
+    return rows.map((r) => {
+      let messages: TutorMessage[] = []
+      try {
+        const parsed = JSON.parse(r.messages_json)
+        if (Array.isArray(parsed)) messages = parsed as TutorMessage[]
+      } catch {
+        messages = []
+      }
+      return {
+        id: r.id,
+        videoId: r.video_id,
+        anchorKey: r.anchor_key,
+        ...(r.seg_id ? { segId: r.seg_id } : {}),
+        ...(r.seg_ts ? { segTs: r.seg_ts } : {}),
+        ...(r.term ? { term: r.term } : {}),
+        title: r.title,
+        messages,
+        updatedAt: r.updated_at,
+      }
+    })
+  }
+
+  upsertTutorThread(input: UpsertTutorThreadInput): TutorThread {
+    const now = Date.now()
+    const existing = this.db
+      .query<{ id: string }, [string, string]>(
+        'SELECT id FROM ai_threads WHERE video_id = ? AND anchor_key = ?'
+      )
+      .get(input.videoId, input.anchorKey)
+    const id = existing?.id || input.id || `thr_${now}_${Math.random().toString(36).slice(2, 8)}`
+    const safeMessages = Array.isArray(input.messages) ? input.messages.slice(-40) : []
+
+    this.db
+      .query(
+        `
+        INSERT INTO ai_threads (
+          id, video_id, anchor_key, seg_id, seg_ts, term, title, messages_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(video_id, anchor_key) DO UPDATE SET
+          seg_id = COALESCE(excluded.seg_id, ai_threads.seg_id),
+          seg_ts = COALESCE(excluded.seg_ts, ai_threads.seg_ts),
+          term = COALESCE(excluded.term, ai_threads.term),
+          title = excluded.title,
+          messages_json = excluded.messages_json,
+          updated_at = excluded.updated_at
+        `
+      )
+      .run(
+        id,
+        input.videoId,
+        input.anchorKey,
+        input.segId ?? null,
+        input.segTs ?? null,
+        input.term ?? null,
+        input.title || input.anchorKey,
+        JSON.stringify(safeMessages),
+        now
+      )
+
+    return {
+      id,
+      videoId: input.videoId,
+      anchorKey: input.anchorKey,
+      ...(input.segId ? { segId: input.segId } : {}),
+      ...(input.segTs ? { segTs: input.segTs } : {}),
+      ...(input.term ? { term: input.term } : {}),
+      title: input.title || input.anchorKey,
+      messages: safeMessages,
+      updatedAt: now,
+    }
+  }
+
+  deleteTutorThread(threadId: string): boolean {
+    const res = this.db.query('DELETE FROM ai_threads WHERE id = ?').run(threadId)
+    return res.changes > 0
+  }
+
+  listStudyNotes(videoId?: string): StudyNote[] {
+    type NoteRow = {
+      id: string
+      video_id: string
+      video_title: string | null
+      seg_id: string | null
+      seg_ts: string | null
+      seg_start: number | null
+      term: string | null
+      quote: string | null
+      question: string | null
+      content: string
+      tag: string
+      source_kind: string | null
+      model: string | null
+      created_at: number
+      updated_at: number
+    }
+    const rows = videoId
+      ? this.db
+          .query<NoteRow, [string]>(
+            'SELECT * FROM study_notes WHERE video_id = ? ORDER BY updated_at DESC'
+          )
+          .all(videoId)
+      : this.db
+          .query<NoteRow, []>('SELECT * FROM study_notes ORDER BY updated_at DESC LIMIT 500')
+          .all()
+
+    return rows.map((r) => ({
+      id: r.id,
+      videoId: r.video_id,
+      ...(r.video_title ? { videoTitle: r.video_title } : {}),
+      ...(r.seg_id ? { segId: r.seg_id } : {}),
+      ...(r.seg_ts ? { segTs: r.seg_ts } : {}),
+      ...(typeof r.seg_start === 'number' ? { segStart: r.seg_start } : {}),
+      ...(r.term ? { term: r.term } : {}),
+      ...(r.quote ? { quote: r.quote } : {}),
+      ...(r.question ? { question: r.question } : {}),
+      content: r.content,
+      tag: (r.tag || '通用笔记') as StudyNoteTag,
+      ...(r.source_kind ? { sourceKind: r.source_kind as TutorSourceKind } : {}),
+      ...(r.model ? { model: r.model } : {}),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }))
+  }
+
+  upsertStudyNote(input: UpsertStudyNoteInput): StudyNote {
+    const now = Date.now()
+    const id = input.id || `note_${now}_${Math.random().toString(36).slice(2, 8)}`
+    const existing = this.db
+      .query<{ created_at: number }, [string]>('SELECT created_at FROM study_notes WHERE id = ?')
+      .get(id)
+    const createdAt = existing?.created_at ?? now
+
+    this.db
+      .query(
+        `
+        INSERT INTO study_notes (
+          id, video_id, video_title, seg_id, seg_ts, seg_start,
+          term, quote, question, content, tag, source_kind, model,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          video_title = COALESCE(excluded.video_title, study_notes.video_title),
+          seg_id = COALESCE(excluded.seg_id, study_notes.seg_id),
+          seg_ts = COALESCE(excluded.seg_ts, study_notes.seg_ts),
+          seg_start = COALESCE(excluded.seg_start, study_notes.seg_start),
+          term = COALESCE(excluded.term, study_notes.term),
+          quote = COALESCE(excluded.quote, study_notes.quote),
+          question = COALESCE(excluded.question, study_notes.question),
+          content = excluded.content,
+          tag = excluded.tag,
+          source_kind = COALESCE(excluded.source_kind, study_notes.source_kind),
+          model = COALESCE(excluded.model, study_notes.model),
+          updated_at = excluded.updated_at
+        `
+      )
+      .run(
+        id,
+        input.videoId,
+        input.videoTitle ?? null,
+        input.segId ?? null,
+        input.segTs ?? null,
+        typeof input.segStart === 'number' ? input.segStart : null,
+        input.term ?? null,
+        input.quote ?? null,
+        input.question ?? null,
+        input.content,
+        input.tag || '通用笔记',
+        input.sourceKind ?? null,
+        input.model ?? null,
+        createdAt,
+        now
+      )
+
+    return {
+      id,
+      videoId: input.videoId,
+      ...(input.videoTitle ? { videoTitle: input.videoTitle } : {}),
+      ...(input.segId ? { segId: input.segId } : {}),
+      ...(input.segTs ? { segTs: input.segTs } : {}),
+      ...(typeof input.segStart === 'number' ? { segStart: input.segStart } : {}),
+      ...(input.term ? { term: input.term } : {}),
+      ...(input.quote ? { quote: input.quote } : {}),
+      ...(input.question ? { question: input.question } : {}),
+      content: input.content,
+      tag: input.tag || '通用笔记',
+      ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      createdAt,
+      updatedAt: now,
+    }
+  }
+
+  deleteStudyNote(noteId: string): boolean {
+    const res = this.db.query('DELETE FROM study_notes WHERE id = ?').run(noteId)
+    return res.changes > 0
   }
 
   close(): void {

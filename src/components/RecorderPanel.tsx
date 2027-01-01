@@ -912,7 +912,7 @@ export function RecorderPanel({
           {retellErr && <div className="error-banner">{retellErr}</div>}
 
           {retellFeedback && !recording && (
-            <div className="eval-box">
+            <div className="eval-box" data-tutor-source="retell">
               <div className="eval-score-row">
                 <span>表达自然度 ({retellFeedback.model})</span>
                 <strong
