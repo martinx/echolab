@@ -399,3 +399,34 @@ export async function importOfflineCoursePack(
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
+
+/**
+ * Format remaining background AI preheat ETA cleanly in Chinese (e.g. `约剩 3分12秒`, `约剩 42秒`).
+ */
+export function formatPreloadEta(remainingCalls: number, avgCallMs: number): string {
+  if (remainingCalls <= 0 || !Number.isFinite(avgCallMs) || avgCallMs <= 0) return ''
+  const totalSec = Math.max(1, Math.round((remainingCalls * avgCallMs) / 1000))
+  if (totalSec < 60) return `约剩 ${totalSec}秒`
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60)
+    const remMins = mins % 60
+    return `约剩 ${hrs}小时${remMins}分`
+  }
+  return secs >= 5 ? `约剩 ${mins}分${secs}秒` : `约剩 ${mins}分钟`
+}
+
+/**
+ * Two-tier background AI budget:
+ * - Immediate learning window (`sliceOrderIdx < 2`, i.e., current slice + next 1 slice) gets full
+ *   deep-dive preheating (idioms + lead sentence + top 2 terms) for instant 0ms opens.
+ * - Remaining slices in full-video mode run 1-call fast idiom scanning (`slice_idioms` only),
+ *   cutting full 40-slice preheat from ~200 LLM calls (~30 min) down to ~44 calls (~4-5 min)!
+ */
+export function shouldDeepDiveSliceInBackground(
+  sliceOrderIdx: number,
+  isFullVideoMode: boolean
+): boolean {
+  return sliceOrderIdx < (isFullVideoMode ? 2 : 3)
+}

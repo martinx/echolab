@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import type { VideoAiBundle } from '../types'
 import {
   acquireInteractiveAiSlot,
+  formatPreloadEta,
   getVideoOfflinePackExportStatus,
   isInteractiveAiBusy,
   makeAiProfileMeta,
   resolveSentenceFromBundle,
   resolveTermFromBundle,
+  shouldDeepDiveSliceInBackground,
   subscribeInteractiveAiBusy,
   waitForInteractiveAiIdle,
 } from './aiBundleClient'
@@ -174,5 +176,18 @@ describe('aiBundleClient multi-model isolation, offline fallback & GPU preemptio
     })
     expect(multi.ready).toBe(true)
     expect(multi.completedModels).toEqual(['qwen3.5:9b'])
+  })
+
+  test('formatPreloadEta formats remaining time and shouldDeepDiveSliceInBackground uses 2-tier fast full-video scan', () => {
+    expect(formatPreloadEta(0, 8000)).toBe('')
+    expect(formatPreloadEta(5, 8000)).toBe('约剩 40秒')
+    expect(formatPreloadEta(30, 7500)).toBe('约剩 3分45秒')
+    expect(formatPreloadEta(12, 5000)).toBe('约剩 1分钟')
+
+    // Full-video mode only deep-dives immediate 2 slices; slices 2..39 run fast 1-call idiom scan
+    expect(shouldDeepDiveSliceInBackground(0, true)).toBe(true)
+    expect(shouldDeepDiveSliceInBackground(1, true)).toBe(true)
+    expect(shouldDeepDiveSliceInBackground(2, true)).toBe(false)
+    expect(shouldDeepDiveSliceInBackground(39, true)).toBe(false)
   })
 })

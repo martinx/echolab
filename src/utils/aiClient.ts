@@ -662,7 +662,7 @@ Return 4 to 6 high-value items.`
       jsonMode: true,
       signal: params.signal,
       priority: params.priority,
-      maxTokens: 820,
+      maxTokens: 520,
     }
   )
 

@@ -57,11 +57,13 @@ import {
   acquireInteractiveAiSlot,
   deleteVideoAiProfile,
   fetchVideoAiBundle,
+  formatPreloadEta,
   isInteractiveAiBusy,
   makeAiProfileMeta,
   makeTermBundleItemKey,
   resolveSliceIdiomsFromBundle,
   saveVideoAiItem,
+  shouldDeepDiveSliceInBackground,
   subscribeInteractiveAiBusy,
   waitForInteractiveAiIdle,
 } from './utils/aiBundleClient'
@@ -240,6 +242,7 @@ export function App() {
     targetSlices: number
     activeSliceId: string | null
     currentLabel: string
+    etaText: string
     lastError: string | null
   }>({
     running: false,
@@ -248,6 +251,7 @@ export function App() {
     targetSlices: 0,
     activeSliceId: null,
     currentLabel: '',
+    etaText: '',
     lastError: null,
   })
 
@@ -757,6 +761,7 @@ export function App() {
               yielding: false,
               activeSliceId: null,
               currentLabel: '',
+              etaText: '',
             }
           : prev
       )
@@ -786,6 +791,29 @@ export function App() {
     let stepAbort: AbortController | null = null
     let consecutiveFailures = 0
     const MAX_CONSECUTIVE_FAILURES = 3
+    const CLIENT_STEP_TIMEOUT_MS = 48_000
+    // Rolling EMA of single LLM call latency (starts conservatively at 8s, adapts after 1st real call)
+    let avgCallMs = 8_000
+    let measuredCalls = 0
+
+    const recordCallDuration = (elapsedMs: number) => {
+      if (elapsedMs < 300 || elapsedMs > 90_000) return
+      avgCallMs = measuredCalls === 0 ? elapsedMs : Math.round(avgCallMs * 0.65 + elapsedMs * 0.35)
+      measuredCalls += 1
+    }
+
+    const createTimedStepController = (): { ctrl: AbortController; clear: () => void } => {
+      const ctrl = new AbortController()
+      stepAbort = ctrl
+      const watchdog = window.setTimeout(() => ctrl.abort(), CLIENT_STEP_TIMEOUT_MS)
+      return {
+        ctrl,
+        clear: () => {
+          window.clearTimeout(watchdog)
+          if (stepAbort === ctrl) stepAbort = null
+        },
+      }
+    }
 
     const completedSliceIds = new Set<string>()
     const countSavedSlicesInTarget = (): number => {
@@ -796,6 +824,22 @@ export function App() {
         }
       }
       return completedSliceIds.size
+    }
+
+    const estimateRemainingCalls = (fromIdx: number): number => {
+      const prof = bundleRef.current?.profiles?.[targetProfile.profileKey]
+      let calls = 0
+      for (let idx = fromIdx; idx < targetSlices.length; idx += 1) {
+        const s = targetSlices[idx]
+        if (!prof || !(s.id in prof.sliceIdioms)) calls += 1
+        if (shouldDeepDiveSliceInBackground(idx, preloadFullVideo)) {
+          const leadId = s.segmentIds[0]
+          if (leadId && !prof?.sentenceAnalyses?.[leadId]) calls += 1
+          // Estimate up to 2 key term deep-dives for immediate learning window slices
+          if (!prof || !(s.id in prof.sliceIdioms)) calls += 2
+        }
+      }
+      return calls
     }
 
     const waitWhileInteractiveBusy = async () => {
@@ -842,6 +886,7 @@ export function App() {
           targetSlices: total,
           activeSliceId: null,
           currentLabel: '',
+          etaText: '',
           lastError: `连续 ${MAX_CONSECUTIVE_FAILURES} 次失败已暂停（${errMsg.slice(0, 48)}），可点下方重试`,
         })
         return 'stop'
@@ -872,7 +917,8 @@ export function App() {
       const total = targetSlices.length
       setPreloadStatus((prev) => ({ ...prev, lastError: null }))
 
-      for (const sl of targetSlices) {
+      for (let sliceIdx = 0; sliceIdx < targetSlices.length; sliceIdx += 1) {
+        const sl = targetSlices[sliceIdx]
         if (cancelled) return
         const segs = sl.segmentIds.map((id) => segMap.get(id)).filter(Boolean) as Segment[]
         if (segs.length === 0) continue
@@ -910,18 +956,21 @@ export function App() {
               targetSlices: total,
               activeSliceId: sl.id,
               currentLabel: `切分 ${sl.startTs} · 提取地道表达`,
+              etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx), avgCallMs),
               lastError: null,
             })
-            stepAbort = new AbortController()
+            const step = createTimedStepController()
+            const t0 = Date.now()
             try {
               minedItems = await mineSliceIdiomsWithAi({
                 settings: targetSettings,
                 sliceText: slicePlainText,
                 existingTerms: staticExprs.map((e) => e.term),
-                signal: stepAbort.signal,
+                signal: step.ctrl.signal,
                 priority: 'background',
               })
               if (cancelled) return
+              recordCallDuration(Date.now() - t0)
               consecutiveFailures = 0
               saveCachedSliceIdioms(targetVideoId, sl.id, minedItems, targetSettings, slicePlainText)
               const summary = await saveVideoAiItem({
@@ -947,7 +996,10 @@ export function App() {
                 doneSlices: Math.min(total, countSavedSlicesInTarget()),
                 targetSlices: total,
                 activeSliceId: null,
-                currentLabel: `切分 ${sl.startTs} · 已存表达，准备精讲词汇`,
+                currentLabel: shouldDeepDiveSliceInBackground(sliceIdx, preloadFullVideo)
+                  ? `切分 ${sl.startTs} · 已存表达，准备精讲`
+                  : `切分 ${sl.startTs} · 已存地道表达`,
+                etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx + 1), avgCallMs),
                 lastError: null,
               })
               if (minedItems.length > 0) {
@@ -964,159 +1016,170 @@ export function App() {
               existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
               minedItems = existingProf?.sliceIdioms?.[sl.id] ?? []
             } finally {
-              stepAbort = null
+              step.clear()
             }
           }
         }
 
-        // Step B: Preheat the lead sentence of this slice so Sentence Spotlight opens at 0ms without clicking
-        const leadSeg = segs[0]
-        if (leadSeg && !cancelled) {
-          const latestProfSent = bundleRef.current?.profiles?.[targetProfile.profileKey]
-          if (!latestProfSent?.sentenceAnalyses?.[leadSeg.id]) {
-            await waitWhileInteractiveBusy()
-            if (cancelled) return
-            if (!bundleRef.current?.profiles?.[targetProfile.profileKey]?.sentenceAnalyses?.[leadSeg.id]) {
-              setPreloadStatus({
-                running: true,
-                yielding: false,
-                doneSlices: countSavedSlicesInTarget(),
-                targetSlices: total,
-                activeSliceId: null,
-                currentLabel: `切分 ${sl.startTs} · 预热首句整句拆解`,
-                lastError: null,
-              })
-              stepAbort = new AbortController()
-              try {
-                const sentRes = await analyzeSentenceWithAi({
-                  settings: targetSettings,
-                  videoTitle: targetTitle,
-                  segId: leadSeg.id,
-                  sentence: leadSeg.text,
-                  surroundingContext: slicePlainText.slice(0, 600),
-                  signal: stepAbort.signal,
-                  priority: 'background',
+        // Two-tier speed optimization:
+        // Only run heavy lead-sentence + per-term deep-dives for the immediate learning window
+        // (current slice + next slice). Distant full-video slices run 1-call fast idiom scan (5x faster!).
+        if (shouldDeepDiveSliceInBackground(sliceIdx, preloadFullVideo)) {
+          // Step B: Preheat the lead sentence of this slice so Sentence Spotlight opens at 0ms without clicking
+          const leadSeg = segs[0]
+          if (leadSeg && !cancelled) {
+            const latestProfSent = bundleRef.current?.profiles?.[targetProfile.profileKey]
+            if (!latestProfSent?.sentenceAnalyses?.[leadSeg.id]) {
+              await waitWhileInteractiveBusy()
+              if (cancelled) return
+              if (!bundleRef.current?.profiles?.[targetProfile.profileKey]?.sentenceAnalyses?.[leadSeg.id]) {
+                setPreloadStatus({
+                  running: true,
+                  yielding: false,
+                  doneSlices: countSavedSlicesInTarget(),
+                  targetSlices: total,
+                  activeSliceId: null,
+                  currentLabel: `切分 ${sl.startTs} · 预热首句整句拆解`,
+                  etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx), avgCallMs),
+                  lastError: null,
                 })
-                if (cancelled) return
-                consecutiveFailures = 0
-                saveCachedSentenceAnalysis(
-                  targetVideoId,
-                  leadSeg.id,
-                  sentRes,
-                  targetSettings,
-                  leadSeg.text
-                )
-                const summary = await saveVideoAiItem({
-                  videoId: targetVideoId,
-                  profile: targetProfile,
-                  itemType: 'sentence',
-                  itemKey: leadSeg.id,
-                  contentHash: hashTextContent(leadSeg.text),
-                  payload: sentRes,
-                })
-                applyAiItemToBundleState(
-                  targetVideoId,
-                  targetProfile.profileKey,
-                  'sentence',
-                  leadSeg.id,
-                  sentRes,
-                  summary
-                )
-              } catch (err) {
-                const action = await handleStepError(err, total)
-                if (action === 'stop') return
-              } finally {
-                stepAbort = null
+                const step = createTimedStepController()
+                const t0 = Date.now()
+                try {
+                  const sentRes = await analyzeSentenceWithAi({
+                    settings: targetSettings,
+                    videoTitle: targetTitle,
+                    segId: leadSeg.id,
+                    sentence: leadSeg.text,
+                    surroundingContext: slicePlainText.slice(0, 600),
+                    signal: step.ctrl.signal,
+                    priority: 'background',
+                  })
+                  if (cancelled) return
+                  recordCallDuration(Date.now() - t0)
+                  consecutiveFailures = 0
+                  saveCachedSentenceAnalysis(
+                    targetVideoId,
+                    leadSeg.id,
+                    sentRes,
+                    targetSettings,
+                    leadSeg.text
+                  )
+                  const summary = await saveVideoAiItem({
+                    videoId: targetVideoId,
+                    profile: targetProfile,
+                    itemType: 'sentence',
+                    itemKey: leadSeg.id,
+                    contentHash: hashTextContent(leadSeg.text),
+                    payload: sentRes,
+                  })
+                  applyAiItemToBundleState(
+                    targetVideoId,
+                    targetProfile.profileKey,
+                    'sentence',
+                    leadSeg.id,
+                    sentRes,
+                    summary
+                  )
+                } catch (err) {
+                  const action = await handleStepError(err, total)
+                  if (action === 'stop') return
+                } finally {
+                  step.clear()
+                }
               }
             }
           }
-        }
 
-        // Step C: Deep-dive top 3 expressions/mined idioms in this slice for instant 0ms AI tab opens
-        const candidates: Array<{ term: string; seg: Segment }> = []
-        const seenCand = new Set<string>()
-        for (const ex of staticExprs) {
-          const k = ex.term.toLowerCase()
-          if (seenCand.has(k)) continue
-          const hostSeg = segs.find((s) => s.text.toLowerCase().includes(k)) ?? segs[0]
-          seenCand.add(k)
-          candidates.push({ term: ex.term, seg: hostSeg })
-          if (candidates.length >= 3) break
-        }
-        if (candidates.length < 3) {
-          for (const aiEx of minedItems) {
-            const k = aiEx.term.toLowerCase()
+          // Step C: Deep-dive top 2 expressions/mined idioms in the immediate window for instant 0ms AI opens
+          const candidates: Array<{ term: string; seg: Segment }> = []
+          const seenCand = new Set<string>()
+          for (const ex of staticExprs) {
+            const k = ex.term.toLowerCase()
             if (seenCand.has(k)) continue
             const hostSeg = segs.find((s) => s.text.toLowerCase().includes(k)) ?? segs[0]
             seenCand.add(k)
-            candidates.push({ term: aiEx.term, seg: hostSeg })
-            if (candidates.length >= 3) break
+            candidates.push({ term: ex.term, seg: hostSeg })
+            if (candidates.length >= 2) break
           }
-        }
-
-        for (let ci = 0; ci < candidates.length; ci += 1) {
-          const cand = candidates[ci]
-          if (cancelled) return
-          const itemKey = makeTermBundleItemKey(cand.seg.id, cand.term)
-          const latestProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
-          if (latestProf?.termAnalyses?.[itemKey]) continue
-
-          await waitWhileInteractiveBusy()
-          if (cancelled) return
-          if (bundleRef.current?.profiles?.[targetProfile.profileKey]?.termAnalyses?.[itemKey]) {
-            continue
+          if (candidates.length < 2) {
+            for (const aiEx of minedItems) {
+              const k = aiEx.term.toLowerCase()
+              if (seenCand.has(k)) continue
+              const hostSeg = segs.find((s) => s.text.toLowerCase().includes(k)) ?? segs[0]
+              seenCand.add(k)
+              candidates.push({ term: aiEx.term, seg: hostSeg })
+              if (candidates.length >= 2) break
+            }
           }
-          setPreloadStatus({
-            running: true,
-            yielding: false,
-            doneSlices: countSavedSlicesInTarget(),
-            targetSlices: total,
-            activeSliceId: null,
-            currentLabel: `切分 ${sl.startTs} · 精讲 ${ci + 1}/${candidates.length}「${cand.term}」`,
-            lastError: null,
-          })
-          stepAbort = new AbortController()
-          try {
-            const res = await analyzeTermWithAi({
-              settings: targetSettings,
-              videoTitle: targetTitle,
-              term: cand.term,
-              sentence: cand.seg.text,
-              surroundingContext: slicePlainText.slice(0, 600),
-              signal: stepAbort.signal,
-              priority: 'background',
-            })
+
+          for (let ci = 0; ci < candidates.length; ci += 1) {
+            const cand = candidates[ci]
             if (cancelled) return
-            consecutiveFailures = 0
-            saveCachedTermAnalysis(
-              targetVideoId,
-              cand.seg.id,
-              cand.term,
-              res,
-              targetSettings,
-              cand.seg.text
-            )
-            const summary = await saveVideoAiItem({
-              videoId: targetVideoId,
-              profile: targetProfile,
-              itemType: 'term',
-              itemKey,
-              contentHash: hashTextContent(cand.seg.text),
-              payload: res,
+            const itemKey = makeTermBundleItemKey(cand.seg.id, cand.term)
+            const latestProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+            if (latestProf?.termAnalyses?.[itemKey]) continue
+
+            await waitWhileInteractiveBusy()
+            if (cancelled) return
+            if (bundleRef.current?.profiles?.[targetProfile.profileKey]?.termAnalyses?.[itemKey]) {
+              continue
+            }
+            setPreloadStatus({
+              running: true,
+              yielding: false,
+              doneSlices: countSavedSlicesInTarget(),
+              targetSlices: total,
+              activeSliceId: null,
+              currentLabel: `切分 ${sl.startTs} · 精讲 ${ci + 1}/${candidates.length}「${cand.term}」`,
+              etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx), avgCallMs),
+              lastError: null,
             })
-            applyAiItemToBundleState(
-              targetVideoId,
-              targetProfile.profileKey,
-              'term',
-              itemKey,
-              res,
-              summary
-            )
-          } catch (err) {
-            const action = await handleStepError(err, total)
-            if (action === 'stop') return
-          } finally {
-            stepAbort = null
+            const step = createTimedStepController()
+            const t0 = Date.now()
+            try {
+              const res = await analyzeTermWithAi({
+                settings: targetSettings,
+                videoTitle: targetTitle,
+                term: cand.term,
+                sentence: cand.seg.text,
+                surroundingContext: slicePlainText.slice(0, 600),
+                signal: step.ctrl.signal,
+                priority: 'background',
+              })
+              if (cancelled) return
+              recordCallDuration(Date.now() - t0)
+              consecutiveFailures = 0
+              saveCachedTermAnalysis(
+                targetVideoId,
+                cand.seg.id,
+                cand.term,
+                res,
+                targetSettings,
+                cand.seg.text
+              )
+              const summary = await saveVideoAiItem({
+                videoId: targetVideoId,
+                profile: targetProfile,
+                itemType: 'term',
+                itemKey,
+                contentHash: hashTextContent(cand.seg.text),
+                payload: res,
+              })
+              applyAiItemToBundleState(
+                targetVideoId,
+                targetProfile.profileKey,
+                'term',
+                itemKey,
+                res,
+                summary
+              )
+            } catch (err) {
+              const action = await handleStepError(err, total)
+              if (action === 'stop') return
+            } finally {
+              step.clear()
+            }
           }
         }
 
@@ -1128,6 +1191,7 @@ export function App() {
           targetSlices: total,
           activeSliceId: null,
           currentLabel: savedNow < total ? `已完成 ${savedNow}/${total} 段` : '',
+          etaText: savedNow < total ? formatPreloadEta(estimateRemainingCalls(sliceIdx + 1), avgCallMs) : '',
           lastError: null,
         })
       }
@@ -1141,6 +1205,7 @@ export function App() {
           targetSlices: total,
           activeSliceId: null,
           currentLabel: '',
+          etaText: '',
           lastError: null,
         })
       }
@@ -1153,13 +1218,14 @@ export function App() {
       stepAbort?.abort()
       unsubInteractive()
       setPreloadStatus((prev) =>
-        prev.yielding || prev.activeSliceId
+        prev.running || prev.yielding || prev.activeSliceId
           ? {
               ...prev,
               running: false,
               yielding: false,
               activeSliceId: null,
               currentLabel: '',
+              etaText: '',
             }
           : prev
       )
@@ -2388,13 +2454,13 @@ export function App() {
                       />
                     </div>
 
-                    <div className="sidebar-ai-status-line" title={preloadStatus.lastError || preloadStatus.currentLabel || ''}>
+                    <div className="sidebar-ai-status-line" title={preloadStatus.lastError || [preloadStatus.etaText, preloadStatus.currentLabel].filter(Boolean).join(' · ') || ''}>
                       {preloadStatus.running ? (
                         <span className="sidebar-ai-live">
                           <Loader2 size={11} className="spin inline-icon" />{' '}
                           {preloadStatus.yielding
                             ? preloadStatus.currentLabel
-                            : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices} · ${preloadStatus.currentLabel}`}
+                            : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices}${preloadStatus.etaText ? ` · ${preloadStatus.etaText}` : ''} · ${preloadStatus.currentLabel}`}
                         </span>
                       ) : preloadStatus.lastError ? (
                         <span className="sidebar-ai-warn">{preloadStatus.lastError}</span>
