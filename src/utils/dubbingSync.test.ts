@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   computeDubAudioPlaybackRate,
+  computeDubCountdownState,
   computeExpectedDubAudioTime,
   formatDubExportFilename,
   resolveDubRange,
@@ -59,5 +60,50 @@ describe('dubbingSync (video-synced voiceover alignment & export helpers)', () =
     expect(formatDubExportFilename('owfR2IAV-dk', 65, 132)).toBe(
       'echolab-dub-owfR2IAV-dk-01m05s-02m12s.mp4'
     )
+  })
+
+  test('computeDubCountdownState calculates speed-aware remaining time, ending-soon warning, and manual overtime', () => {
+    // 4.0s sentence at 1x -> 4.0s total; after 1.5s -> 2.5s remaining (not ending soon yet)
+    const mid1x = computeDubCountdownState({
+      startSec: 0,
+      endSec: 4.0,
+      playbackRate: 1,
+      elapsedWallMs: 1500,
+    })
+    expect(mid1x.totalWallSec).toBeCloseTo(4.0, 2)
+    expect(mid1x.formattedRemaining).toBe('2.5s')
+    expect(mid1x.isEndingSoon).toBe(false)
+    expect(mid1x.isOvertime).toBe(false)
+
+    // Same 4.0s sentence at 0.75x -> 5.33s wall-clock total; at 4.2s -> 1.1s left (ending soon!)
+    const endSlow = computeDubCountdownState({
+      startSec: 0,
+      endSec: 4.0,
+      playbackRate: 0.75,
+      elapsedWallMs: 4200,
+    })
+    expect(endSlow.totalWallSec).toBeCloseTo(5.33, 2)
+    expect(endSlow.isEndingSoon).toBe(true)
+    expect(endSlow.isOvertime).toBe(false)
+
+    // Overtime in manual-stop mode: 5.2s elapsed on a 4.0s 1x sentence -> +1.2s overtime
+    const over = computeDubCountdownState({
+      startSec: 0,
+      endSec: 4.0,
+      playbackRate: 1,
+      elapsedWallMs: 5200,
+    })
+    expect(over.isOvertime).toBe(true)
+    expect(over.progressPct).toBe(100)
+    expect(over.formattedRemaining).toBe('+1.2s')
+
+    // Long slice (> 60s remaining) formats as M:SS
+    const longSlice = computeDubCountdownState({
+      startSec: 0,
+      endSec: 120,
+      playbackRate: 1,
+      elapsedWallMs: 45000,
+    })
+    expect(longSlice.formattedRemaining).toBe('1:15')
   })
 })

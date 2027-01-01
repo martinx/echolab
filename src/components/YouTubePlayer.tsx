@@ -58,7 +58,13 @@ interface Props {
   playbackRate: number
   activeLoopRange?: ActiveLoopRange | null
   countdownValue?: number | null
-  dubOverlayBanner?: { kind: 'recording' | 'dub-playing'; text: string } | null
+  dubOverlayBanner?: {
+    kind: 'recording' | 'dub-playing'
+    text: string
+    progressPct?: number
+    isEndingSoon?: boolean
+    isOvertime?: boolean
+  } | null
   isDemoMode?: boolean
   demoActiveText?: string
   demoPlaying?: boolean
@@ -865,9 +871,31 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   const renderStudioOverlays = () => (
     <>
       {dubOverlayBanner && (
-        <div className={`player-dub-badge ${dubOverlayBanner.kind}`}>
+        <div
+          className={`player-dub-badge ${dubOverlayBanner.kind} ${
+            dubOverlayBanner.isOvertime
+              ? 'overtime'
+              : dubOverlayBanner.isEndingSoon
+                ? 'ending-soon'
+                : ''
+          }`}
+        >
           <Mic size={12} />
           <span>{dubOverlayBanner.text}</span>
+        </div>
+      )}
+      {dubOverlayBanner && typeof dubOverlayBanner.progressPct === 'number' && (
+        <div className="player-dub-progress-track" aria-hidden="true">
+          <div
+            className={`player-dub-progress-fill ${
+              dubOverlayBanner.isOvertime
+                ? 'overtime'
+                : dubOverlayBanner.isEndingSoon
+                  ? 'ending-soon'
+                  : ''
+            }`}
+            style={{ width: `${Math.max(0, Math.min(100, dubOverlayBanner.progressPct))}%` }}
+          />
         </div>
       )}
       {countdownValue !== null && countdownValue > 0 && (

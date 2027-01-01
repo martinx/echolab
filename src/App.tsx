@@ -85,6 +85,7 @@ import {
   type InspectorMode,
 } from './utils/asyncGuard'
 import { lookupEnglishWord } from './utils/dictionary'
+import { computeDubCountdownState, type DubCountdownState, type DubScope } from './utils/dubbingSync'
 import { upsertDiscoveredExpressions } from './utils/lexicon'
 import { resolveActiveLoopRange, type LoopMode } from './utils/playbackLoop'
 import { findSegmentAtTime, shouldSyncSubtitleAtTime } from './utils/syncTime'
@@ -205,7 +206,7 @@ export function App() {
   const [activeSliceId, setActiveSliceId] = useState<string>('')
   const [activeSegId, setActiveSegId] = useState<string>('')
 
-  const [playbackRate, setPlaybackRate] = useState<number>(() => loadSettings().defaultPlaybackRate)
+  const [playbackRate, setPlaybackRate] = useState<number>(() => loadPlaybackPrefs().playbackRate)
   const [loopMode, setLoopMode] = useState<LoopMode>(() => loadPlaybackPrefs().loopMode)
   const [blindMode, setBlindMode] = useState<boolean>(() => loadPlaybackPrefs().blindMode)
   const [revealedSegIds, setRevealedSegIds] = useState<Record<string, boolean>>({})
@@ -216,7 +217,13 @@ export function App() {
   const [dubOverlayBanner, setDubOverlayBanner] = useState<{
     kind: 'recording' | 'dub-playing'
     text: string
+    progressPct?: number
+    isEndingSoon?: boolean
+    isOvertime?: boolean
   } | null>(null)
+  const [dubRecordingState, setDubRecordingState] = useState<
+    (DubCountdownState & { scope: DubScope }) | null
+  >(null)
 
   const [inspected, setInspected] = useState<InspectedTerm | null>(null)
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>({ kind: 'following' })
@@ -445,10 +452,10 @@ export function App() {
     if (!res.ok && res.error) setStorageError(res.error)
   }, [completedSlices])
 
-  // Persist active loop mode (off/sentence/slice) and blind listening mode across page refreshes
+  // Persist active loop mode (off/sentence/slice), blind mode, and user-chosen speed (default 1x) across refreshes
   useEffect(() => {
-    savePlaybackPrefs({ loopMode, blindMode })
-  }, [loopMode, blindMode])
+    savePlaybackPrefs({ loopMode, blindMode, playbackRate })
+  }, [loopMode, blindMode, playbackRate])
 
   // P1-02: Toggling loop mode immediately cancels any conflicting one-shot range mid-playback
   useEffect(() => {
@@ -2864,6 +2871,18 @@ export function App() {
                 const isActive = seg.id === activeSegment?.id
                 const isBlurred = blindMode && !revealedSegIds[seg.id]
                 const clickableWords = isActive && !isBlurred ? extractClickableWords(seg.text) : []
+                const activePace: DubCountdownState | null =
+                  isActive && dubRecordingState
+                    ? dubRecordingState.scope === 'sentence'
+                      ? dubRecordingState
+                      : computeDubCountdownState({
+                          startSec: seg.start,
+                          endSec: seg.end,
+                          playbackRate,
+                          elapsedWallMs:
+                            (Math.max(0, currentTime - seg.start) / (playbackRate || 1)) * 1000,
+                        })
+                    : null
 
                 return (
                   <div
@@ -2894,6 +2913,21 @@ export function App() {
                       <span className="seg-idx">#{idx + 1}</span>
                       <span className="seg-ts">{seg.ts}</span>
                       <span className="seg-speaker">{seg.speaker}</span>
+                      {activePace && (
+                        <span
+                          className={`seg-dub-pace-pill ${
+                            activePace.isOvertime
+                              ? 'overtime'
+                              : activePace.isEndingSoon
+                                ? 'ending-soon'
+                                : ''
+                          }`}
+                        >
+                          {activePace.isOvertime
+                            ? `已到点 ${activePace.formattedRemaining}`
+                            : `本句剩 ${activePace.formattedRemaining}`}
+                        </span>
+                      )}
                       {blindMode && (
                         <button
                           type="button"
@@ -2911,6 +2945,23 @@ export function App() {
                     <div className={`seg-text ${isBlurred ? 'blurred' : ''}`}>
                       {renderHighlightedText(seg, exprMap, inspectExpression)}
                     </div>
+
+                    {activePace && (
+                      <div className="seg-dub-pace-track" aria-hidden="true">
+                        <div
+                          className={`seg-dub-pace-fill ${
+                            activePace.isOvertime
+                              ? 'overtime'
+                              : activePace.isEndingSoon
+                                ? 'ending-soon'
+                                : ''
+                          }`}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, activePace.progressPct))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
 
                     {/* Zero-friction Click-Any-Word Bar for the active sentence */}
                     {clickableWords.length > 0 && (
@@ -2983,6 +3034,7 @@ export function App() {
               onPauseOriginal={() => playerRef.current?.pause()}
               onCountdownChange={setDubCountdown}
               onDubBannerChange={setDubOverlayBanner}
+              onDubCountdownStateChange={setDubRecordingState}
               onOpenLibrary={() => setLibraryOpen(true)}
             />
 

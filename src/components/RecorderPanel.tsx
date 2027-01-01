@@ -15,7 +15,13 @@ import {
 } from 'lucide-react'
 import type { AiRetellFeedback, AppSettings, Segment, Slice, SpeechEvalResult } from '../types'
 import { evaluateRetellWithAi } from '../utils/aiClient'
-import { formatDubExportFilename, resolveDubRange, type DubScope } from '../utils/dubbingSync'
+import {
+  computeDubCountdownState,
+  formatDubExportFilename,
+  resolveDubRange,
+  type DubCountdownState,
+  type DubScope,
+} from '../utils/dubbingSync'
 import { evaluateSpeech } from '../utils/speechDiff'
 import { playNaturalSpeech } from '../utils/ttsPlayer'
 import type { SyncedDubRecordOpts, VideoWithDubPlaybackOpts } from './YouTubePlayer'
@@ -107,7 +113,16 @@ interface Props {
   onRestoreVideoAudio: () => void
   onPauseOriginal: () => void
   onCountdownChange?: (count: number | null) => void
-  onDubBannerChange?: (banner: { kind: 'recording' | 'dub-playing'; text: string } | null) => void
+  onDubBannerChange?: (
+    banner: {
+      kind: 'recording' | 'dub-playing'
+      text: string
+      progressPct?: number
+      isEndingSoon?: boolean
+      isOvertime?: boolean
+    } | null
+  ) => void
+  onDubCountdownStateChange?: (state: (DubCountdownState & { scope: DubScope }) | null) => void
   onOpenLibrary?: () => void
 }
 
@@ -133,14 +148,17 @@ export function RecorderPanel({
   onPauseOriginal,
   onCountdownChange,
   onDubBannerChange,
+  onDubCountdownStateChange,
   onOpenLibrary,
 }: Props) {
   const [practiceMode, setPracticeMode] = useState<PracticeMode>('shadow')
   const [dubScope, setDubScope] = useState<DubScope>('sentence')
   const [countdownEnabled, setCountdownEnabled] = useState(true)
   const [headphoneOriginalAudio, setHeadphoneOriginalAudio] = useState(false)
+  const [autoStopAtEnd, setAutoStopAtEnd] = useState(true)
   const [countdown, setCountdown] = useState<number | null>(null)
   const [recording, setRecording] = useState(false)
+  const [liveDubCountdown, setLiveDubCountdown] = useState<DubCountdownState | null>(null)
   const [dubPlaying, setDubPlaying] = useState(false)
   const [exportingMp4, setExportingMp4] = useState(false)
   const [exportNotice, setExportNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -166,6 +184,8 @@ export function RecorderPanel({
   const abTimerRef = useRef<number | null>(null)
   const recordingRef = useRef(false)
   recordingRef.current = recording
+  const autoStopAtEndRef = useRef(autoStopAtEnd)
+  autoStopAtEndRef.current = autoStopAtEnd
 
   const dubRange = useMemo(
     () => resolveDubRange(dubScope, segment, slice),
@@ -203,6 +223,7 @@ export function RecorderPanel({
       streamRef.current?.getTracks().forEach((t) => t.stop())
       onCountdownChange?.(null)
       onDubBannerChange?.(null)
+      onDubCountdownStateChange?.(null)
       onRestoreVideoAudio()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -274,25 +295,44 @@ export function RecorderPanel({
       })
       stream.getTracks().forEach((t) => t.stop())
       streamRef.current = null
+      setLiveDubCountdown(null)
       onDubBannerChange?.(null)
+      onDubCountdownStateChange?.(null)
       onRestoreVideoAudio()
     }
 
     mediaRecorderRef.current = mr
     mr.start()
     setRecording(true)
-    if (practiceMode === 'shadow') {
-      onDubBannerChange?.({
-        kind: 'recording',
-        text: headphoneOriginalAudio
-          ? `配音录制中（${targetScope === 'slice' ? '整段提词' : '本句同步'} · 轻声原声）`
-          : `配音录制中（${targetScope === 'slice' ? '整段提词' : '本句同步'} · 原声已静音）`,
-      })
+
+    const updateRecordingClock = () => {
+      const elapsedMs = Date.now() - startTimeRef.current
+      setElapsedSec(Math.floor(elapsedMs / 1000))
+      if (practiceMode === 'shadow') {
+        const st = computeDubCountdownState({
+          startSec: targetStart,
+          endSec: targetEnd,
+          playbackRate: targetRate,
+          elapsedWallMs: elapsedMs,
+        })
+        setLiveDubCountdown(st)
+        onDubCountdownStateChange?.({ ...st, scope: targetScope })
+        const modeHint = headphoneOriginalAudio ? '轻声原声' : '静音提词'
+        const bannerText = st.isOvertime
+          ? `已到点 (${st.formattedRemaining}) · 说完按 V 停止`
+          : `录制中 · 剩 ${st.formattedRemaining}（${targetScope === 'slice' ? '整段' : '本句'} · ${modeHint}）`
+        onDubBannerChange?.({
+          kind: 'recording',
+          text: bannerText,
+          progressPct: st.progressPct,
+          isEndingSoon: st.isEndingSoon,
+          isOvertime: st.isOvertime,
+        })
+      }
     }
 
-    timerRef.current = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - startTimeRef.current) / 1000))
-    }, 250)
+    updateRecordingClock()
+    timerRef.current = window.setInterval(updateRecordingClock, 100)
 
     const SRCtor = getSpeechRecognitionCtor()
     if (SRCtor) {
@@ -344,8 +384,10 @@ export function RecorderPanel({
     if (alsoPauseVideo) {
       onPauseOriginal()
     }
+    setLiveDubCountdown(null)
     onRestoreVideoAudio()
     onDubBannerChange?.(null)
+    onDubCountdownStateChange?.(null)
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop()
     }
@@ -412,10 +454,14 @@ export function RecorderPanel({
           )
         },
         onRangeEnded: () => {
-          // Brief 180ms trailing pad so the final spoken syllable isn't clipped while video stays stopped
+          if (!autoStopAtEndRef.current) {
+            // Manual-stop mode: video freezes at the end of the sentence/slice while mic waits for user to finish speaking!
+            return
+          }
+          // Auto-stop mode: 500ms trailing pad so the final spoken syllable is never clipped while video stays stopped
           autoStopTimerRef.current = window.setTimeout(() => {
             stopRecording(false)
-          }, 180)
+          }, 500)
         },
       })
     }
@@ -681,6 +727,19 @@ export function RecorderPanel({
                 {headphoneOriginalAudio ? <Headphones size={11} /> : <VolumeX size={11} />}
                 {headphoneOriginalAudio ? '轻声原声' : '静音配音'}
               </button>
+              <button
+                type="button"
+                className={`dub-chip-toggle ${autoStopAtEnd ? 'active' : ''}`}
+                disabled={recording || countdown !== null}
+                onClick={() => setAutoStopAtEnd((v) => !v)}
+                title={
+                  autoStopAtEnd
+                    ? '当前：到句尾自动停录（含 0.5s 尾音保护）；点此切为手动按 V 停录（视频句尾定格等你把最后几个词说完）'
+                    : '当前：手动停录模式（视频到句尾定格，你说完按 V 停止，绝不切尾）；点此切回自动停录'
+                }
+              >
+                {autoStopAtEnd ? '自动停' : '手动停'}
+              </button>
             </div>
           </div>
 
@@ -715,7 +774,12 @@ export function RecorderPanel({
                 onClick={() => stopRecording(true)}
                 title="立即停止录制 (快捷键 V)"
               >
-                <Square size={14} /> 停止配音 ({elapsedSec}s)
+                <Square size={14} />{' '}
+                {liveDubCountdown
+                  ? liveDubCountdown.isOvertime
+                    ? `说完停止 (${liveDubCountdown.formattedRemaining})`
+                    : `停止配音 · 剩 ${liveDubCountdown.formattedRemaining}`
+                  : `停止配音 (${elapsedSec}s)`}
               </button>
             )}
 

@@ -17,6 +17,7 @@ export interface OneShotPlaybackRange {
 export interface PlaybackPrefs {
   loopMode: LoopMode
   blindMode: boolean
+  playbackRate: number
 }
 
 /**

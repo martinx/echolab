@@ -3284,3 +3284,89 @@ button {
   background: rgba(139, 92, 246, 0.22);
   border-color: rgba(167, 139, 250, 0.65);
 }
+
+.player-dub-badge.ending-soon {
+  background: rgba(217, 119, 6, 0.92);
+  border-color: rgba(253, 230, 138, 0.8);
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.65);
+}
+
+.player-dub-badge.overtime {
+  background: rgba(124, 58, 237, 0.92);
+  border-color: rgba(221, 214, 254, 0.8);
+  box-shadow: 0 0 18px rgba(139, 92, 246, 0.6);
+  animation: none;
+}
+
+.player-dub-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  z-index: 16;
+  background: rgba(15, 23, 42, 0.72);
+  pointer-events: none;
+}
+
+.player-dub-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.1s linear;
+}
+
+.player-dub-progress-fill.ending-soon {
+  background: linear-gradient(90deg, #f59e0b, #f43f5e);
+}
+
+.player-dub-progress-fill.overtime {
+  background: linear-gradient(90deg, #a78bfa, #34d399);
+}
+
+.seg-dub-pace-pill {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.seg-dub-pace-pill.ending-soon {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.seg-dub-pace-pill.overtime {
+  background: rgba(139, 92, 246, 0.24);
+  border-color: rgba(196, 181, 253, 0.65);
+  color: #ddd6fe;
+}
+
+.seg-dub-pace-track {
+  width: 100%;
+  height: 3px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.75);
+  overflow: hidden;
+}
+
+.seg-dub-pace-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.1s linear;
+}
+
+.seg-dub-pace-fill.ending-soon {
+  background: linear-gradient(90deg, #f59e0b, #f43f5e);
+}
+
+.seg-dub-pace-fill.overtime {
+  background: linear-gradient(90deg, #a78bfa, #34d399);
+}

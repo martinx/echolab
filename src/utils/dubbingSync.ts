@@ -92,3 +92,60 @@ export function formatDubExportFilename(videoId: string, startSec: number, endSe
   }
   return `echolab-dub-${safeId}-${fmt(startSec)}-${fmt(endSec)}.mp4`
 }
+
+export interface DubCountdownState {
+  totalWallSec: number
+  elapsedWallSec: number
+  remainingSec: number
+  overtimeSec: number
+  progressPct: number
+  isEndingSoon: boolean
+  isOvertime: boolean
+  formattedRemaining: string
+}
+
+/**
+ * Compute speed-aware real-time recording countdown metrics for the video timeline bar,
+ * subtitle pace bar, and stop button.
+ *
+ * Example: a 4.0s video sentence recorded at 0.75x gives 5.33s of real wall-clock speaking time;
+ * at default 1.0x it gives 4.0s.
+ */
+export function computeDubCountdownState(params: {
+  startSec: number
+  endSec: number
+  playbackRate: number
+  elapsedWallMs: number
+}): DubCountdownState {
+  const safeRate = params.playbackRate > 0 ? params.playbackRate : 1
+  const videoSpan = Math.max(0.35, params.endSec - params.startSec)
+  const totalWallSec = videoSpan / safeRate
+  const elapsedWallSec = Math.max(0, params.elapsedWallMs / 1000)
+  const remainingSec = Math.max(0, totalWallSec - elapsedWallSec)
+  const overtimeSec = Math.max(0, elapsedWallSec - totalWallSec)
+  const progressPct = Math.max(0, Math.min(100, (elapsedWallSec / totalWallSec) * 100))
+  const isOvertime = elapsedWallSec >= totalWallSec
+  const isEndingSoon = !isOvertime && remainingSec <= 1.5
+
+  let formattedRemaining: string
+  if (isOvertime) {
+    formattedRemaining = `+${overtimeSec.toFixed(1)}s`
+  } else if (remainingSec >= 60) {
+    const mins = Math.floor(remainingSec / 60)
+    const secs = Math.floor(remainingSec % 60)
+    formattedRemaining = `${mins}:${String(secs).padStart(2, '0')}`
+  } else {
+    formattedRemaining = `${remainingSec.toFixed(1)}s`
+  }
+
+  return {
+    totalWallSec,
+    elapsedWallSec,
+    remainingSec,
+    overtimeSec,
+    progressPct,
+    isEndingSoon,
+    isOvertime,
+    formattedRemaining,
+  }
+}

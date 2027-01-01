@@ -144,23 +144,26 @@ describe('storage durability & backup sanitization (P0-02, P0-03)', () => {
     expect(resolveNextActiveVideoAfterDelete([], 'vidA', 'vidA')).toBe('')
   })
 
-  it('persists loopMode (sentence/slice/off) and blindMode cleanly across page reloads', () => {
+  it('persists loopMode (sentence/slice/off), blindMode, and playbackRate (default 1x) cleanly across page reloads', () => {
     installMockStorage()
     expect(loadPlaybackPrefs(DEFAULT_SETTINGS)).toEqual({
       loopMode: 'sentence',
       blindMode: false,
+      playbackRate: 1,
     })
 
-    savePlaybackPrefs({ loopMode: 'slice', blindMode: true })
+    savePlaybackPrefs({ loopMode: 'slice', blindMode: true, playbackRate: 0.75 })
     expect(loadPlaybackPrefs(DEFAULT_SETTINGS)).toEqual({
       loopMode: 'slice',
       blindMode: true,
+      playbackRate: 0.75,
     })
 
-    savePlaybackPrefs({ loopMode: 'off', blindMode: false })
+    savePlaybackPrefs({ loopMode: 'off', blindMode: false, playbackRate: 1.25 })
     expect(loadPlaybackPrefs(DEFAULT_SETTINGS)).toEqual({
       loopMode: 'off',
       blindMode: false,
+      playbackRate: 1.25,
     })
   })
 })

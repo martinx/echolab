@@ -334,7 +334,7 @@ export function SettingsModal({
               <div className="setting-row">
                 <div>
                   <div className="setting-name">默认播放倍速</div>
-                  <div className="setting-desc">YouTube 官方支持的离散倍速档位（建议初期 0.75x）</div>
+                  <div className="setting-desc">默认 1x 原速，跟读困难时可临时切 0.75x</div>
                 </div>
                 <select
                   className="mini-select"

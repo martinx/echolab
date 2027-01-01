@@ -48,7 +48,7 @@ export const DEFAULT_WORD_GROUPS: CustomWordGroup[] = [
 ]
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  defaultPlaybackRate: 0.75,
+  defaultPlaybackRate: 1,
   defaultLoopSentence: true,
   defaultBlindMode: false,
   abPauseMs: 450,
@@ -287,17 +287,26 @@ export function loadPlaybackPrefs(fallbackSettings?: AppSettings): PlaybackPrefs
   const fallback: PlaybackPrefs = {
     loopMode: base.defaultLoopSentence ? 'sentence' : 'off',
     blindMode: Boolean(base.defaultBlindMode),
+    playbackRate: 1,
   }
   try {
     const raw = localStorage.getItem(PLAYBACK_PREFS_KEY)
     if (!raw) return fallback
-    const parsed = JSON.parse(raw) as Partial<{ loopMode: string; blindMode: unknown }>
+    const parsed = JSON.parse(raw) as Partial<{
+      loopMode: string
+      blindMode: unknown
+      playbackRate: unknown
+    }>
     const loopMode: LoopMode =
       parsed.loopMode === 'sentence' || parsed.loopMode === 'slice' || parsed.loopMode === 'off'
         ? parsed.loopMode
         : fallback.loopMode
     const blindMode = typeof parsed.blindMode === 'boolean' ? parsed.blindMode : fallback.blindMode
-    return { loopMode, blindMode }
+    const playbackRate =
+      typeof parsed.playbackRate === 'number' && Number.isFinite(parsed.playbackRate)
+        ? resolveSupportedPlaybackRate(parsed.playbackRate)
+        : 1
+    return { loopMode, blindMode, playbackRate }
   } catch {
     return fallback
   }
