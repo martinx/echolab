@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import type { VideoDataset, VideoMeta } from '../../src/types'
 import { createEchoLabApp } from '../index'
-import { buildYtDlpMediaArgs, parseYtDlpProgressLine } from '../utils/localMedia'
+import {
+  buildYtDlpMediaArgs,
+  cleanupStagedMediaDownloads,
+  findLocalMediaForVideo,
+  parseYtDlpProgressLine,
+  promoteStagedMediaDownload,
+} from '../utils/localMedia'
 import { SqliteStore } from './sqliteStore'
 
 const tmpDirs: string[] = []
@@ -277,6 +283,29 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
     const merge = parseYtDlpProgressLine('[Merger] Merging formats into "data/media/vid.mp4"', 'video', 2)
     expect(merge?.status).toBe('merging')
     expect(merge?.percent).toBe(97)
+  })
+
+  test('non-destructive staged media upgrade preserves existing offline audio on cancel and swaps atomically on success', () => {
+    const tmp = makeTempDir()
+    const mediaDir = path.join(tmp, 'data', 'media')
+    fs.mkdirSync(mediaDir, { recursive: true })
+    // Existing working offline audio
+    fs.writeFileSync(path.join(mediaDir, 'vidUpgrade1.m4a'), 'existing-audio-bytes')
+    // In-progress staged video download
+    fs.writeFileSync(path.join(mediaDir, 'vidUpgrade1.dl-1000.mp4.part'), 'partial')
+    // Live lookup must ignore .dl- staging files and keep serving the live .m4a
+    expect(findLocalMediaForVideo(tmp, 'vidUpgrade1')?.info.kind).toBe('audio')
+
+    // Cancelling cleans up ONLY staging files and leaves live .m4a intact
+    expect(cleanupStagedMediaDownloads(tmp, 'vidUpgrade1', 'dl-1000')).toBe(1)
+    expect(findLocalMediaForVideo(tmp, 'vidUpgrade1')?.info.kind).toBe('audio')
+
+    // Completed staged video promotes cleanly, replacing old .m4a with new .mp4
+    fs.writeFileSync(path.join(mediaDir, 'vidUpgrade1.dl-2000.mp4'), 'completed-720p-video-bytes')
+    const promoted = promoteStagedMediaDownload(tmp, 'vidUpgrade1', 'dl-2000', 'video')
+    expect(promoted?.info.kind).toBe('video')
+    expect(promoted?.info.filename).toBe('vidUpgrade1.mp4')
+    expect(fs.existsSync(path.join(mediaDir, 'vidUpgrade1.m4a'))).toBe(false)
   })
 
   test('syncFromPublicDataDir migrates built-in MIT demo-welcome.json + demo-welcome.ai.json', () => {

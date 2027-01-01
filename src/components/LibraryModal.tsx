@@ -1221,22 +1221,43 @@ export function LibraryModal({
                               <div className="wb-card-actions">
                                 {!v.isCustom && v.id !== 'demo-welcome' && (
                                   v.localMedia ? (
-                                    <span
-                                      className="tiny-action-btn local-media-bound-badge"
-                                      onClick={(e) => e.stopPropagation()}
-                                      title={`已绑定本地离线${v.localMedia.kind === 'video' ? '视频' : '音频'} (${(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`}
-                                    >
-                                      <HardDrive size={11} /> 离线{v.localMedia.kind === 'video' ? '视频' : '音频'} {(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(0)}MB
-                                      <button
-                                        type="button"
-                                        className="inline-x-btn"
-                                        disabled={mediaBusyId === v.id}
-                                        title="移除本地缓存音视频"
-                                        onClick={() => void handleDeleteLocalMedia(v.id)}
+                                    <>
+                                      <span
+                                        className="tiny-action-btn local-media-bound-badge"
+                                        onClick={(e) => e.stopPropagation()}
+                                        title={`已绑定本地离线${v.localMedia.kind === 'video' ? '视频' : '音频'} (${(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`}
                                       >
-                                        <X size={10} />
-                                      </button>
-                                    </span>
+                                        <HardDrive size={11} /> 离线{v.localMedia.kind === 'video' ? '视频' : '音频'} {(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(0)}MB
+                                        <button
+                                          type="button"
+                                          className="inline-x-btn"
+                                          disabled={mediaBusyId === v.id}
+                                          title="移除本地缓存音视频"
+                                          onClick={() => void handleDeleteLocalMedia(v.id)}
+                                        >
+                                          <X size={10} />
+                                        </button>
+                                      </span>
+                                      {v.localMedia.kind === 'audio' && (
+                                        <button
+                                          type="button"
+                                          className="tiny-action-btn"
+                                          disabled={mediaBusyId === v.id}
+                                          title="直接升级为 720p MP4 离线视频（下载完成前自动保留当前离线音频，取消或失败无损回滚）"
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            void handleCacheYoutubeMedia(v.id, v.youtubeId, v.title, 'video')
+                                          }}
+                                        >
+                                          {mediaBusyId === v.id ? (
+                                            <Loader2 size={11} className="spin" />
+                                          ) : (
+                                            <Film size={11} />
+                                          )}{' '}
+                                          升级视频
+                                        </button>
+                                      )}
+                                    </>
                                   ) : (
                                     <>
                                       <label

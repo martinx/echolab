@@ -271,6 +271,7 @@ export function findLocalMediaForVideo(
   const prefix = `${videoId}.`
   const match = entries.find((name) => {
     if (!name.startsWith(prefix)) return false
+    if (name.includes('.dl-')) return false
     if (name.endsWith('.part') || name.endsWith('.tmp')) return false
     const ext = path.extname(name).toLowerCase()
     return ext in MEDIA_EXT_MAP
@@ -305,7 +306,11 @@ export function findLocalMediaForVideo(
   }
 }
 
-export function deleteLocalMediaForVideo(rootDir: string, videoId: string): boolean {
+export function deleteLocalMediaForVideo(
+  rootDir: string,
+  videoId: string,
+  opts?: { preserveStagePrefix?: string }
+): boolean {
   if (!isValidMediaVideoId(videoId)) return false
   const dir = getMediaDir(rootDir)
   if (!fs.existsSync(dir)) return false
@@ -313,6 +318,7 @@ export function deleteLocalMediaForVideo(rootDir: string, videoId: string): bool
   const prefix = `${videoId}.`
   for (const name of fs.readdirSync(dir)) {
     if (!name.startsWith(prefix)) continue
+    if (opts?.preserveStagePrefix && name.startsWith(opts.preserveStagePrefix)) continue
     const target = path.resolve(dir, name)
     if (!target.startsWith(dir + path.sep)) continue
     try {
@@ -323,6 +329,79 @@ export function deleteLocalMediaForVideo(rootDir: string, videoId: string): bool
     }
   }
   return removed
+}
+
+/**
+ * Remove only temporary staging files (`${videoId}.dl-...`) without touching
+ * any existing live offline audio/video file for `videoId`.
+ */
+export function cleanupStagedMediaDownloads(
+  rootDir: string,
+  videoId: string,
+  stageTag?: string
+): number {
+  if (!isValidMediaVideoId(videoId)) return 0
+  const dir = getMediaDir(rootDir)
+  if (!fs.existsSync(dir)) return 0
+  const prefix = stageTag ? `${videoId}.${stageTag}.` : `${videoId}.dl-`
+  let removed = 0
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith(prefix)) continue
+    const target = path.resolve(dir, name)
+    if (!target.startsWith(dir + path.sep)) continue
+    try {
+      fs.unlinkSync(target)
+      removed += 1
+    } catch {
+      // ignore
+    }
+  }
+  return removed
+}
+
+/**
+ * Promote a completed staged yt-dlp download (`${videoId}.${stageTag}.<ext>`)
+ * into the live media slot, replacing any older cached media ONLY after the new
+ * file is verified on disk (so failed/cancelled upgrades never lose existing audio).
+ */
+export function promoteStagedMediaDownload(
+  rootDir: string,
+  videoId: string,
+  stageTag: string,
+  mediaType: 'audio' | 'video'
+): { filePath: string; info: LocalMediaInfo } | null {
+  if (!isValidMediaVideoId(videoId)) return null
+  const dir = getMediaDir(rootDir)
+  if (!fs.existsSync(dir)) return null
+
+  const stagePrefix = `${videoId}.${stageTag}.`
+  const match = fs.readdirSync(dir).find((name) => {
+    if (!name.startsWith(stagePrefix)) return false
+    if (name.endsWith('.part') || name.endsWith('.tmp')) return false
+    const ext = path.extname(name).toLowerCase()
+    return ext in MEDIA_EXT_MAP
+  })
+  if (!match) return null
+
+  const stagedPath = path.resolve(dir, match)
+  if (!stagedPath.startsWith(dir + path.sep)) return null
+  try {
+    const st = fs.statSync(stagedPath)
+    if (!st.isFile() || st.size <= 0) return null
+  } catch {
+    return null
+  }
+
+  const ext = path.extname(match).toLowerCase()
+  const finalName =
+    mediaType === 'audio' && ext === '.webm' ? `${videoId}.audio.webm` : `${videoId}${ext}`
+  const finalPath = path.resolve(dir, finalName)
+
+  // Delete older live media (and any stale staging files) while preserving our completed file
+  deleteLocalMediaForVideo(rootDir, videoId, { preserveStagePrefix: stagePrefix })
+  fs.renameSync(stagedPath, finalPath)
+  cleanupStagedMediaDownloads(rootDir, videoId, stageTag)
+  return findLocalMediaForVideo(rootDir, videoId)
 }
 
 /**

@@ -23,11 +23,13 @@ import { SqliteStore } from './storage/sqliteStore'
 import {
   buildMediaRangeResponse,
   buildYtDlpMediaArgs,
+  cleanupStagedMediaDownloads,
   deleteLocalMediaForVideo,
   detectMediaExtAndKind,
   findLocalMediaForVideo,
   getMediaDir,
   parseYtDlpProgressLine,
+  promoteStagedMediaDownload,
   type MediaCacheProgress,
 } from './utils/localMedia'
 import { buildZipFromDirectory } from './utils/zipBuilder'
@@ -812,7 +814,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             phaseLabel: '已取消下载',
             updatedAt: Date.now(),
           }
-          deleteLocalMediaForVideo(rootDir, videoId)
+          cleanupStagedMediaDownloads(rootDir, videoId)
         }
         return jsonResponse({ ok: true, cancelled: Boolean(entry) })
       }
@@ -887,7 +889,10 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
         const mediaDir = getMediaDir(rootDir)
         fs.mkdirSync(mediaDir, { recursive: true })
-        deleteLocalMediaForVideo(rootDir, videoId)
+        // Download into a staging prefix so any existing offline audio/video remains
+        // untouched until the new download completes and merges cleanly.
+        const stageTag = `dl-${Date.now()}`
+        cleanupStagedMediaDownloads(rootDir, videoId)
 
         // Resolve cookies file: explicit setting first, then uploaded data/youtube-cookies.txt & standard drop-in paths
         const homeDir = process.env.HOME || ''
@@ -915,7 +920,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
         const args = buildYtDlpMediaArgs({
           mediaType,
-          outputTemplate: path.join(mediaDir, `${videoId}.%(ext)s`),
+          outputTemplate: path.join(mediaDir, `${videoId}.${stageTag}.%(ext)s`),
           youtubeId: ytId,
           viaUvx: !ytdlpBin,
           proxy: payload.proxy ? String(payload.proxy) : undefined,
@@ -961,11 +966,11 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           },
         })
         if (jobEntry.cancelled) {
-          deleteLocalMediaForVideo(rootDir, videoId)
+          cleanupStagedMediaDownloads(rootDir, videoId, stageTag)
           return jsonResponse({ ok: false, cancelled: true, error: '已取消下载' }, 499)
         }
         if (res.timedOut) {
-          deleteLocalMediaForVideo(rootDir, videoId)
+          cleanupStagedMediaDownloads(rootDir, videoId, stageTag)
           jobEntry.progress = {
             ...jobEntry.progress,
             status: 'error',
@@ -981,8 +986,9 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             504
           )
         }
-        const found = findLocalMediaForVideo(rootDir, videoId)
-        if (!found) {
+        const promoted = promoteStagedMediaDownload(rootDir, videoId, stageTag, mediaType)
+        if (!promoted) {
+          cleanupStagedMediaDownloads(rootDir, videoId, stageTag)
           const errTail = (res.stderr || res.stdout || '').trim().slice(-240)
           const needsAuth = /sign in|bot|cookies|operation not permitted/i.test(errTail)
           const errMsg = needsAuth
@@ -1005,20 +1011,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             400
           )
         }
-        if (
-          mediaType === 'audio' &&
-          found.info.filename.endsWith('.webm') &&
-          !found.info.filename.endsWith('.audio.webm')
-        ) {
-          const renamed = path.join(mediaDir, `${videoId}.audio.webm`)
-          try {
-            fs.renameSync(found.filePath, renamed)
-          } catch {
-            // ignore
-          }
-        }
-        const finalMedia = findLocalMediaForVideo(rootDir, videoId)
-        const resolvedInfo = finalMedia?.info ?? found.info
+        const resolvedInfo = promoted.info
         jobEntry.progress = {
           ...jobEntry.progress,
           status: 'done',
