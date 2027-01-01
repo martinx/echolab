@@ -49,6 +49,7 @@ export const DEFAULT_WORD_GROUPS: CustomWordGroup[] = [
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultPlaybackRate: 1,
+  slowSpeechRate: 0.75,
   defaultLoopSentence: true,
   defaultBlindMode: false,
   abPauseMs: 450,
@@ -82,6 +83,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 /** Explicit allowlist of non-sensitive settings safe to include in exported JSON backups. */
 const EXPORTABLE_SETTING_KEYS: Array<keyof AppSettings> = [
   'defaultPlaybackRate',
+  'slowSpeechRate',
   'defaultLoopSentence',
   'defaultBlindMode',
   'abPauseMs',

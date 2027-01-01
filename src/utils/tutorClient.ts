@@ -4,6 +4,7 @@ import type {
   StudyNoteTag,
   TutorAnchorContext,
   TutorMessage,
+  TutorMessageMetrics,
   TutorSourceKind,
   TutorThread,
 } from '../types'
@@ -28,6 +29,63 @@ export const STUDY_NOTE_TAGS: StudyNoteTag[] = [
   '易混辨析',
   '通用笔记',
 ]
+
+export function formatSlowRateLabel(rate?: number): string {
+  const safe = Number.isFinite(Number(rate)) ? Math.max(0.5, Math.min(1.0, Number(rate))) : 0.75
+  return `${Number(safe.toFixed(2))}x`
+}
+
+export function formatMessageTimestamp(ts: number, nowTs = Date.now()): string {
+  if (!Number.isFinite(ts) || ts <= 0) return ''
+  const d = new Date(ts)
+  const now = new Date(nowTs)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  if (sameDay) return `${hh}:${mm}`
+  const mo = String(d.getMonth() + 1).padStart(2, '0')
+  const da = String(d.getDate()).padStart(2, '0')
+  return `${mo}-${da} ${hh}:${mm}`
+}
+
+export function formatFullTimestamp(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return ''
+  const d = new Date(ts)
+  const yyyy = d.getFullYear()
+  const mo = String(d.getMonth() + 1).padStart(2, '0')
+  const da = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${yyyy}-${mo}-${da} ${hh}:${mm}:${ss}`
+}
+
+export function formatDurationCompact(ms?: number): string {
+  if (!Number.isFinite(ms) || ms === undefined || ms <= 0) return ''
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+export function formatTutorMetricsSummary(metrics?: TutorMessageMetrics): string {
+  if (!metrics) return ''
+  const parts: string[] = []
+  if (typeof metrics.ttftMs === 'number' && metrics.ttftMs > 0) {
+    parts.push(`首字 ${formatDurationCompact(metrics.ttftMs)}`)
+  }
+  if (typeof metrics.totalMs === 'number' && metrics.totalMs > 0) {
+    parts.push(`总计 ${formatDurationCompact(metrics.totalMs)}`)
+  }
+  if (typeof metrics.evalTokens === 'number' && metrics.evalTokens > 0) {
+    parts.push(`${metrics.evalTokens} tok`)
+  }
+  if (typeof metrics.tokensPerSec === 'number' && metrics.tokensPerSec > 0) {
+    parts.push(`${metrics.tokensPerSec.toFixed(1)} tok/s`)
+  }
+  return parts.join(' · ')
+}
 
 export function getTutorSourceLabel(kind: TutorSourceKind): string {
   switch (kind) {
@@ -275,7 +333,7 @@ export function buildTutorSystemPrompt(
     lines.push(`- 用户划选/引用的具体内容（来自${anchor.sourceLabel || getTutorSourceLabel(anchor.sourceKind)}）：${anchor.quote.trim()}`)
   }
   if (anchor.surroundingContext) {
-    lines.push(`- 前后语境参考：${anchor.surroundingContext.slice(0, 480)}`)
+    lines.push(`- 前后语境参考：${anchor.surroundingContext.slice(0, 320)}`)
   }
   return lines.join('\n')
 }
@@ -287,17 +345,27 @@ export async function streamTutorReply(params: {
   userQuestion: string
   think?: boolean
   signal?: AbortSignal
+  onFirstToken?: (ttftMs: number) => void
   onAccumulated?: (fullText: string, model: string) => void
-}): Promise<{ content: string; model: string }> {
-  const { settings, anchor, history, userQuestion, think = false, signal, onAccumulated } = params
+}): Promise<{ content: string; model: string; metrics: TutorMessageMetrics }> {
+  const {
+    settings,
+    anchor,
+    history,
+    userQuestion,
+    think = false,
+    signal,
+    onFirstToken,
+    onAccumulated,
+  } = params
   if (!settings.aiEnabled) {
     throw new Error('请先在「设置 → AI 助教」中启用本地或云端大模型。')
   }
 
   const releaseSlot = acquireInteractiveAiSlot()
   const systemPrompt = buildTutorSystemPrompt(anchor, settings.aiLanguageMode)
-  // Keep sliding window of last 8 messages (4 turns) so local Ollama stays crisp and fast
-  const recentHistory = history.slice(-8).map((m) => ({
+  // Keep sliding window of last 6 messages (3 recent turns) so local Ollama stays crisp and fast
+  const recentHistory = history.slice(-6).map((m) => ({
     role: m.role,
     content: m.content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim(),
   }))
@@ -306,6 +374,9 @@ export async function streamTutorReply(params: {
     ...recentHistory,
     { role: 'user', content: userQuestion.trim() },
   ]
+  const clientStartedAt = Date.now()
+  let clientFirstTokenMs: number | undefined
+  let serverMetrics: Partial<TutorMessageMetrics> | null = null
 
   try {
     const res = await fetch('/api/ai/chat/stream', {
@@ -371,7 +442,13 @@ export async function streamTutorReply(params: {
           if (!line.startsWith('data:')) continue
           const payloadStr = line.slice(5).trim()
           if (!payloadStr) continue
-          let evt: { delta?: string; done?: boolean; model?: string; error?: string }
+          let evt: {
+            delta?: string
+            done?: boolean
+            model?: string
+            error?: string
+            metrics?: Partial<TutorMessageMetrics>
+          }
           try {
             evt = JSON.parse(payloadStr)
           } catch {
@@ -379,7 +456,14 @@ export async function streamTutorReply(params: {
           }
           if (evt.error) throw new Error(evt.error)
           if (evt.model) resolvedModel = evt.model
+          if (evt.metrics && typeof evt.metrics === 'object') {
+            serverMetrics = evt.metrics
+          }
           if (evt.delta) {
+            if (clientFirstTokenMs === undefined) {
+              clientFirstTokenMs = Math.max(1, Date.now() - clientStartedAt)
+              onFirstToken?.(clientFirstTokenMs)
+            }
             accumulated += evt.delta
             const display = accumulated.replace(/<think>[\s\S]*?<\/think>/gi, '').trimStart()
             onAccumulated?.(display, resolvedModel)
@@ -400,7 +484,28 @@ export async function streamTutorReply(params: {
     if (!finalClean) {
       throw new Error('模型返回为空，请检查本机 Ollama 是否正常运行后重试。')
     }
-    return { content: finalClean, model: resolvedModel }
+    const clientTotalMs = Math.max(1, Date.now() - clientStartedAt)
+    const mergedMetrics: TutorMessageMetrics = {
+      totalMs:
+        typeof serverMetrics?.totalMs === 'number' && serverMetrics.totalMs > 0
+          ? serverMetrics.totalMs
+          : clientTotalMs,
+      ttftMs:
+        typeof serverMetrics?.ttftMs === 'number' && serverMetrics.ttftMs > 0
+          ? serverMetrics.ttftMs
+          : clientFirstTokenMs,
+      ...(typeof serverMetrics?.promptTokens === 'number'
+        ? { promptTokens: serverMetrics.promptTokens }
+        : {}),
+      ...(typeof serverMetrics?.evalTokens === 'number'
+        ? { evalTokens: serverMetrics.evalTokens }
+        : {}),
+      ...(typeof serverMetrics?.tokensPerSec === 'number'
+        ? { tokensPerSec: serverMetrics.tokensPerSec }
+        : {}),
+      ...(think ? { think: true } : {}),
+    }
+    return { content: finalClean, model: resolvedModel, metrics: mergedMetrics }
   } finally {
     releaseSlot()
   }

@@ -192,9 +192,13 @@ export function StudyNotesPane({
                         key={i}
                         type="button"
                         className="note-inline-speak"
-                        title="点击朗读这个英文短语"
+                        title={`点击按 ${settings.slowSpeechRate ?? 0.75}x 朗读这个英文短语（可在设置中调整慢读倍速）`}
                         onClick={() =>
-                          void playNaturalSpeech({ text: seg.text, settings, playbackRate: 0.85 })
+                          void playNaturalSpeech({
+                            text: seg.text,
+                            settings,
+                            playbackRate: settings.slowSpeechRate ?? 0.75,
+                          })
                         }
                       >
                         <Volume2 size={10} /> {seg.text}

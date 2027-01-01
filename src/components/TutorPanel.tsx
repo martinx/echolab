@@ -3,11 +3,13 @@ import {
   BookmarkPlus,
   Brain,
   Check,
+  Clock,
   Layers,
   Loader2,
   Maximize2,
   MessageCircle,
   Minimize2,
+  PanelRight,
   Play,
   Send,
   Sparkles,
@@ -28,12 +30,19 @@ import { getAiAssistantLabel } from '../utils/storage'
 import {
   buildTutorAnchorKey,
   buildTutorQuickChips,
+  formatDurationCompact,
+  formatFullTimestamp,
+  formatMessageTimestamp,
+  formatSlowRateLabel,
+  formatTutorMetricsSummary,
   getTutorSourceLabel,
   inferStudyNoteTag,
   parseTutorReplySegments,
   streamTutorReply,
 } from '../utils/tutorClient'
 import { playNaturalSpeech } from '../utils/ttsPlayer'
+
+export type TutorViewMode = 'inline' | 'drawer' | 'modal'
 
 export interface PendingTutorRequest {
   id: number
@@ -47,8 +56,8 @@ interface Props {
   settings: AppSettings
   threads: TutorThread[]
   pendingRequest: PendingTutorRequest | null
-  expanded: boolean
-  onToggleExpand: () => void
+  viewMode: TutorViewMode
+  onChangeViewMode: (mode: TutorViewMode) => void
   onConsumePendingRequest: (id: number) => void
   onUpsertThread: (thread: TutorThread) => void
   onDeleteThread: (threadId: string) => void
@@ -77,6 +86,8 @@ interface Props {
 
 function renderInteractiveReply(
   text: string,
+  slowRate: number,
+  slowLabel: string,
   playingPhrase: string | null,
   onPlayPhrase: (phrase: string, rate: number) => void
 ) {
@@ -92,13 +103,13 @@ function renderInteractiveReply(
               {segs.map((seg, sIdx) => {
                 if (seg.kind === 'speakable') {
                   const isPlayingFast = playingPhrase === `${seg.text}@1`
-                  const isPlayingSlow = playingPhrase === `${seg.text}@0.72`
+                  const isPlayingSlow = playingPhrase === `${seg.text}@${slowRate}`
                   return (
                     <span key={sIdx} className="tutor-speak-chip">
                       <button
                         type="button"
                         className={`tutor-speak-main ${isPlayingFast ? 'playing' : ''}`}
-                        title="点击原速朗读这个英文短语"
+                        title="点击 1x 原速朗读这个英文短语"
                         onClick={() => onPlayPhrase(seg.text, 1)}
                       >
                         <Volume2 size={11} />
@@ -107,15 +118,14 @@ function renderInteractiveReply(
                       <button
                         type="button"
                         className={`tutor-speak-slow ${isPlayingSlow ? 'playing' : ''}`}
-                        title="0.72x 慢速细听连读与重音"
-                        onClick={() => onPlayPhrase(seg.text, 0.72)}
+                        title={`${slowLabel} 慢速细听连读与重音（可在「设置 → 播放与发音」自定义慢读倍速）`}
+                        onClick={() => onPlayPhrase(seg.text, slowRate)}
                       >
-                        0.7x
+                        {slowLabel}
                       </button>
                     </span>
                   )
                 }
-                // Render simple **bold** inside plain text cleanly
                 const parts = seg.text.split(/(\*\*[^*]+\*\*)/g)
                 return (
                   <span key={sIdx}>
@@ -142,8 +152,8 @@ export function TutorPanel({
   settings,
   threads,
   pendingRequest,
-  expanded,
-  onToggleExpand,
+  viewMode,
+  onChangeViewMode,
   onConsumePendingRequest,
   onUpsertThread,
   onDeleteThread,
@@ -155,6 +165,8 @@ export function TutorPanel({
   onOpenSettings,
 }: Props) {
   const aiLabel = getAiAssistantLabel(settings)
+  const slowRate = settings.slowSpeechRate ?? 0.75
+  const slowLabel = formatSlowRateLabel(slowRate)
   const anchorKey = useMemo(() => buildTutorAnchorKey(anchor), [anchor])
   const currentThread = useMemo(
     () => threads.find((t) => t.anchorKey === anchorKey) ?? null,
@@ -166,6 +178,9 @@ export function TutorPanel({
   const [streaming, setStreaming] = useState(false)
   const [streamingText, setStreamingText] = useState('')
   const [streamingModel, setStreamingModel] = useState('')
+  const [streamStartedAt, setStreamStartedAt] = useState<number | null>(null)
+  const [streamElapsedMs, setStreamElapsedMs] = useState(0)
+  const [streamTtftMs, setStreamTtftMs] = useState<number | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [savedMsgIds, setSavedMsgIds] = useState<Record<string, boolean>>({})
   const [wordbookMsgIds, setWordbookMsgIds] = useState<Record<string, boolean>>({})
@@ -185,6 +200,15 @@ export function TutorPanel({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }, [messages.length, streamingText])
+
+  // Live elapsed timer during streaming so user always sees exact response time
+  useEffect(() => {
+    if (!streaming || !streamStartedAt) return
+    const id = window.setInterval(() => {
+      setStreamElapsedMs(Date.now() - streamStartedAt)
+    }, 200)
+    return () => window.clearInterval(id)
+  }, [streaming, streamStartedAt])
 
   useEffect(() => {
     return () => {
@@ -235,7 +259,6 @@ export function TutorPanel({
         ? `${targetAnchor.segTs} · ${(targetAnchor.term || targetAnchor.quote || targetAnchor.sentence || '精听追问').slice(0, 36)}`
         : (targetAnchor.term || targetAnchor.quote || '自由追问').slice(0, 42))
 
-    // Optimistically save user turn so UI updates immediately
     const optimisticThread: TutorThread = {
       id: existing?.id || `thr_${Date.now()}`,
       videoId: targetAnchor.videoId,
@@ -253,6 +276,9 @@ export function TutorPanel({
     setStreaming(true)
     setStreamingText('')
     setStreamingModel(settings.aiModel)
+    setStreamStartedAt(Date.now())
+    setStreamElapsedMs(0)
+    setStreamTtftMs(null)
 
     try {
       const res = await streamTutorReply({
@@ -262,6 +288,7 @@ export function TutorPanel({
         userQuestion: cleanQ,
         think: deepThink,
         signal: ctrl.signal,
+        onFirstToken: (ttft) => setStreamTtftMs(ttft),
         onAccumulated: (fullText, model) => {
           setStreamingText(fullText)
           setStreamingModel(model)
@@ -277,6 +304,7 @@ export function TutorPanel({
         createdAt: Date.now(),
         quote: targetAnchor.quote,
         sourceKind: targetAnchor.sourceKind,
+        metrics: res.metrics,
       }
       onUpsertThread({
         ...optimisticThread,
@@ -291,11 +319,11 @@ export function TutorPanel({
       if (abortRef.current === ctrl) {
         abortRef.current = null
         setStreaming(false)
+        setStreamStartedAt(null)
       }
     }
   }
 
-  // Handle external trigger (e.g. Global Selection Popover / Inspector bottom input / Cmd+J)
   useEffect(() => {
     if (!pendingRequest || pendingRequest.id === lastConsumedReqRef.current) return
     lastConsumedReqRef.current = pendingRequest.id
@@ -327,12 +355,12 @@ export function TutorPanel({
   }
 
   return (
-    <div className={`tutor-panel ${expanded ? 'expanded' : ''}`}>
-      {/* Header bar with expand/collapse drawer & saved threads count */}
+    <div className={`tutor-panel mode-${viewMode}`}>
+      {/* Header bar with 3-mode window switcher (inline / drawer / spacious modal) */}
       <div className="tutor-top-bar">
         <div
           className="tutor-top-title"
-          title={`底层引擎：${settings.aiModel || '未配置'} · 上下文自动挂载，所有追问自动存入本机 SQLite`}
+          title={`底层引擎：${settings.aiModel || '未配置'} · 上下文自动挂载，所有追问与耗时自动存入本机 SQLite`}
         >
           <Sparkles size={13} className="accent-icon" />
           <span>向 {aiLabel} 随时追问</span>
@@ -349,15 +377,66 @@ export function TutorPanel({
               <Trash2 size={13} />
             </button>
           )}
-          <button
-            type="button"
-            className="tiny-action-btn"
-            title={expanded ? '收回到右侧栏 (Esc)' : '展开为宽屏毛玻璃学习抽屉 (⌘J)'}
-            onClick={onToggleExpand}
-          >
-            {expanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-            {expanded ? '收回' : '宽抽屉'}
-          </button>
+          {viewMode === 'inline' && (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                title="展开为可拖拽宽度的侧滑抽屉 (⌘J)"
+                onClick={() => onChangeViewMode('drawer')}
+              >
+                <PanelRight size={13} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="展开为居中沉浸大窗口"
+                onClick={() => onChangeViewMode('modal')}
+              >
+                <Maximize2 size={13} />
+              </button>
+            </>
+          )}
+          {viewMode === 'drawer' && (
+            <>
+              <button
+                type="button"
+                className="tiny-action-btn"
+                title="切换为居中沉浸大窗口"
+                onClick={() => onChangeViewMode('modal')}
+              >
+                <Maximize2 size={11} /> 大窗口
+              </button>
+              <button
+                type="button"
+                className="tiny-action-btn"
+                title="收回到右侧栏 (Esc)"
+                onClick={() => onChangeViewMode('inline')}
+              >
+                <Minimize2 size={11} /> 收回
+              </button>
+            </>
+          )}
+          {viewMode === 'modal' && (
+            <>
+              <button
+                type="button"
+                className="tiny-action-btn"
+                title="切换为侧边可调宽抽屉"
+                onClick={() => onChangeViewMode('drawer')}
+              >
+                <PanelRight size={11} /> 侧边抽屉
+              </button>
+              <button
+                type="button"
+                className="tiny-action-btn"
+                title="收回到右侧栏 (Esc)"
+                onClick={() => onChangeViewMode('inline')}
+              >
+                <Minimize2 size={11} /> 收回
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -405,7 +484,7 @@ export function TutorPanel({
             <div>
               <strong>页面上任何看不懂的地方，划词或点下方快捷芯片就能问</strong>
               <div className="muted-sm">
-                例如追问连读/吞音、译文语感、近义表达辨析或要更多例句；回复里的英文短语可直接点 0.7x 慢读，干货一键存笔记或变闪卡。
+                回复里的英文短语默认点词 1x 原速、点右侧 {slowLabel} 慢速听辨（倍速可在设置里调整）；干货一键存笔记、追加词本或转成复习闪卡。
               </div>
             </div>
           </div>
@@ -414,13 +493,29 @@ export function TutorPanel({
         {messages.map((msg, idx) => {
           const prevQuestion = msg.role === 'assistant' ? findPrecedingUserQuestion(idx) : undefined
           const noteTag = inferStudyNoteTag(prevQuestion, msg.content, msg.sourceKind || anchor.sourceKind)
+          const metricsSummary = msg.role === 'assistant' ? formatTutorMetricsSummary(msg.metrics) : ''
+          const timeLabel = formatMessageTimestamp(msg.createdAt)
+          const fullTime = formatFullTimestamp(msg.createdAt)
+
           return (
             <div key={msg.id} className={`tutor-msg ${msg.role}`}>
               <div className="tutor-msg-head">
-                <span className="tutor-msg-role">
-                  {msg.role === 'user' ? '你' : `✨ ${aiLabel}`}
-                </span>
-                {msg.model && <span className="tutor-msg-model">{msg.model}</span>}
+                <div className="tutor-msg-head-left">
+                  <span className="tutor-msg-role">
+                    {msg.role === 'user' ? '你' : `✨ ${aiLabel}`}
+                  </span>
+                  {msg.model && <span className="tutor-msg-model">{msg.model}</span>}
+                  {msg.metrics?.think && (
+                    <span className="tutor-think-pill" title="本轮开启了深度思考模式">
+                      <Brain size={10} /> 深度
+                    </span>
+                  )}
+                </div>
+                {timeLabel && (
+                  <span className="tutor-msg-time" title={fullTime}>
+                    <Clock size={10} /> {timeLabel}
+                  </span>
+                )}
               </div>
 
               {msg.role === 'user' && msg.quote && (
@@ -429,9 +524,22 @@ export function TutorPanel({
 
               <div className="tutor-msg-body" data-tutor-source="ai_explanation">
                 {msg.role === 'assistant'
-                  ? renderInteractiveReply(msg.content, playingPhrase, handlePlayPhrase)
+                  ? renderInteractiveReply(msg.content, slowRate, slowLabel, playingPhrase, handlePlayPhrase)
                   : msg.content}
               </div>
+
+              {msg.role === 'assistant' && metricsSummary && (
+                <div
+                  className="tutor-metrics-bar"
+                  title={
+                    msg.metrics?.promptTokens
+                      ? `输入 ${msg.metrics.promptTokens} tok · ${metricsSummary}`
+                      : metricsSummary
+                  }
+                >
+                  {metricsSummary}
+                </div>
+              )}
 
               {msg.role === 'assistant' && (
                 <div className="tutor-msg-actions">
@@ -503,15 +611,23 @@ export function TutorPanel({
         {streaming && (
           <div className="tutor-msg assistant streaming">
             <div className="tutor-msg-head">
-              <span className="tutor-msg-role">
-                <Loader2 size={11} className="spin" /> {aiLabel} 正在解答…
+              <div className="tutor-msg-head-left">
+                <span className="tutor-msg-role">
+                  <Loader2 size={11} className="spin" /> {aiLabel} 正在解答…
+                </span>
+                {streamingModel && <span className="tutor-msg-model">{streamingModel}</span>}
+              </div>
+              <span className="tutor-msg-time">
+                <Clock size={10} /> 已耗时 {formatDurationCompact(streamElapsedMs || 100)}
+                {streamTtftMs ? ` · 首字 ${formatDurationCompact(streamTtftMs)}` : ''}
               </span>
-              {streamingModel && <span className="tutor-msg-model">{streamingModel}</span>}
             </div>
             <div className="tutor-msg-body">
               {streamingText
-                ? renderInteractiveReply(streamingText, playingPhrase, handlePlayPhrase)
-                : '正在结合原句与语音规律组织解答…'}
+                ? renderInteractiveReply(streamingText, slowRate, slowLabel, playingPhrase, handlePlayPhrase)
+                : deepThink
+                  ? '深度思考中，首次推理可能需要 10–20 秒…'
+                  : '正在结合原句与语音规律组织解答…'}
             </div>
           </div>
         )}
@@ -547,7 +663,7 @@ export function TutorPanel({
       <div className="tutor-composer">
         <textarea
           ref={inputRef}
-          rows={2}
+          rows={viewMode === 'modal' ? 3 : 2}
           className="tutor-textarea"
           placeholder={`向 ${aiLabel} 追问连读、翻译、语境或例句… (Enter 发送，Shift+Enter 换行)`}
           value={input}
@@ -582,6 +698,7 @@ export function TutorPanel({
                 onClick={() => {
                   abortRef.current?.abort()
                   setStreaming(false)
+                  setStreamStartedAt(null)
                 }}
               >
                 <Square size={11} /> 停止

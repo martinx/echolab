@@ -145,6 +145,7 @@ export interface WordbookEntry {
 
 export interface AppSettings {
   defaultPlaybackRate: number
+  slowSpeechRate: number
   defaultLoopSentence: boolean
   defaultBlindMode: boolean
   abPauseMs: number
@@ -308,6 +309,15 @@ export interface TutorAnchorContext {
   sourceLabel?: string
 }
 
+export interface TutorMessageMetrics {
+  totalMs: number
+  ttftMs?: number
+  promptTokens?: number
+  evalTokens?: number
+  tokensPerSec?: number
+  think?: boolean
+}
+
 export interface TutorMessage {
   id: string
   role: 'user' | 'assistant'
@@ -316,6 +326,7 @@ export interface TutorMessage {
   createdAt: number
   quote?: string
   sourceKind?: TutorSourceKind
+  metrics?: TutorMessageMetrics
 }
 
 export interface TutorThread {

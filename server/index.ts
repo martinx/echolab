@@ -1730,6 +1730,12 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           async start(controller) {
             let buffer = ''
             let resolvedModel = model
+            const startedAt = Date.now()
+            let firstTokenAt: number | null = null
+            let promptTokens: number | undefined
+            let evalTokens: number | undefined
+            let tokensPerSec: number | undefined
+            let ollamaTotalMs: number | undefined
             const emit = (obj: Record<string, unknown>) => {
               controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`))
             }
@@ -1748,9 +1754,36 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
                       const obj = JSON.parse(line) as {
                         message?: { content?: string }
                         model?: string
+                        done?: boolean
+                        prompt_eval_count?: number
+                        eval_count?: number
+                        eval_duration?: number
+                        total_duration?: number
                       }
                       if (obj.model) resolvedModel = obj.model
-                      if (obj.message?.content) emit({ delta: obj.message.content })
+                      if (obj.message?.content) {
+                        if (firstTokenAt === null) firstTokenAt = Date.now()
+                        emit({ delta: obj.message.content })
+                      }
+                      if (obj.done) {
+                        if (typeof obj.prompt_eval_count === 'number') {
+                          promptTokens = obj.prompt_eval_count
+                        }
+                        if (typeof obj.eval_count === 'number') {
+                          evalTokens = obj.eval_count
+                        }
+                        if (
+                          typeof obj.eval_count === 'number' &&
+                          typeof obj.eval_duration === 'number' &&
+                          obj.eval_duration > 0
+                        ) {
+                          tokensPerSec =
+                            Math.round((obj.eval_count / (obj.eval_duration / 1e9)) * 10) / 10
+                        }
+                        if (typeof obj.total_duration === 'number' && obj.total_duration > 0) {
+                          ollamaTotalMs = Math.round(obj.total_duration / 1e6)
+                        }
+                      }
                     } catch {
                       // ignore partial line
                     }
@@ -1761,17 +1794,46 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
                       const obj = JSON.parse(payloadStr) as {
                         choices?: Array<{ delta?: { content?: string } }>
                         model?: string
+                        usage?: { prompt_tokens?: number; completion_tokens?: number }
                       }
                       if (obj.model) resolvedModel = obj.model
+                      if (obj.usage) {
+                        if (typeof obj.usage.prompt_tokens === 'number') {
+                          promptTokens = obj.usage.prompt_tokens
+                        }
+                        if (typeof obj.usage.completion_tokens === 'number') {
+                          evalTokens = obj.usage.completion_tokens
+                        }
+                      }
                       const delta = obj.choices?.[0]?.delta?.content
-                      if (delta) emit({ delta })
+                      if (delta) {
+                        if (firstTokenAt === null) firstTokenAt = Date.now()
+                        emit({ delta })
+                      }
                     } catch {
                       // ignore
                     }
                   }
                 }
               }
-              emit({ done: true, model: resolvedModel })
+              const totalMs = ollamaTotalMs ?? Math.max(1, Date.now() - startedAt)
+              const ttftMs = firstTokenAt !== null ? Math.max(1, firstTokenAt - startedAt) : undefined
+              if (!tokensPerSec && evalTokens && totalMs > 0) {
+                const genMs = Math.max(100, totalMs - (ttftMs ?? 0))
+                tokensPerSec = Math.round((evalTokens / (genMs / 1000)) * 10) / 10
+              }
+              emit({
+                done: true,
+                model: resolvedModel,
+                metrics: {
+                  totalMs,
+                  ...(ttftMs !== undefined ? { ttftMs } : {}),
+                  ...(promptTokens !== undefined ? { promptTokens } : {}),
+                  ...(evalTokens !== undefined ? { evalTokens } : {}),
+                  ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
+                  ...(Boolean(payload.think) ? { think: true } : {}),
+                },
+              })
             } catch (err) {
               if (!ctrl.signal.aborted) {
                 emit({ error: err instanceof Error ? err.message : String(err) })

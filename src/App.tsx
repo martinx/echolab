@@ -41,7 +41,7 @@ import { RecorderPanel } from './components/RecorderPanel'
 import { SelectionAskPopover } from './components/SelectionAskPopover'
 import { SettingsModal } from './components/SettingsModal'
 import { StudyNotesPane } from './components/StudyNotesPane'
-import { TutorPanel, type PendingTutorRequest } from './components/TutorPanel'
+import { TutorPanel, type PendingTutorRequest, type TutorViewMode } from './components/TutorPanel'
 import { YouTubePlayer, type YouTubePlayerHandle } from './components/YouTubePlayer'
 import type {
   AiBundleSummary,
@@ -260,7 +260,16 @@ export function App() {
   const [tutorThreads, setTutorThreads] = useState<TutorThread[]>([])
   const [studyNotes, setStudyNotes] = useState<StudyNote[]>([])
   const [tutorTabActive, setTutorTabActive] = useState(false)
-  const [tutorDrawerExpanded, setTutorDrawerExpanded] = useState(false)
+  const [tutorViewMode, setTutorViewMode] = useState<TutorViewMode>('inline')
+  const [tutorDrawerWidth, setTutorDrawerWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('echolab_tutor_drawer_width'))
+      if (Number.isFinite(saved) && saved >= 420 && saved <= 960) return saved
+    } catch {
+      // ignore
+    }
+    return 560
+  })
   const [tutorQuoteOverride, setTutorQuoteOverride] = useState<{
     quote?: string
     sourceKind: TutorSourceKind
@@ -268,6 +277,34 @@ export function App() {
   } | null>(null)
   const [pendingTutorRequest, setPendingTutorRequest] = useState<PendingTutorRequest | null>(null)
   const tutorReqCounterRef = useRef(0)
+
+  const startResizeTutorDrawer = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault()
+      const startX = e.clientX
+      const startW = tutorDrawerWidth
+      const onMove = (ev: MouseEvent) => {
+        const delta = startX - ev.clientX
+        const nextW = Math.max(420, Math.min(Math.min(960, window.innerWidth - 60), startW + delta))
+        setTutorDrawerWidth(nextW)
+      }
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('mouseup', onUp)
+        setTutorDrawerWidth((cur) => {
+          try {
+            localStorage.setItem('echolab_tutor_drawer_width', String(Math.round(cur)))
+          } catch {
+            // ignore
+          }
+          return cur
+        })
+      }
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('mouseup', onUp)
+    },
+    [tutorDrawerWidth]
+  )
 
   const [exprFilter, setExprFilter] = useState<ExpressionCategory | 'all'>('all')
   const [exprSearch, setExprSearch] = useState('')
@@ -1884,12 +1921,12 @@ export function App() {
         setLibraryOpen(false)
         setReviewOpen(false)
         setSettingsOpen(false)
-        setTutorDrawerExpanded((v) => !v)
+        setTutorViewMode((cur) => (cur === 'inline' ? 'drawer' : 'inline'))
         return
       }
       if (e.key === 'Escape') {
-        if (tutorDrawerExpanded) {
-          setTutorDrawerExpanded(false)
+        if (tutorViewMode !== 'inline') {
+          setTutorViewMode('inline')
           return
         }
         if (settingsOpen) setSettingsOpen(false)
@@ -1930,7 +1967,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [libraryOpen, reviewOpen, settingsOpen, tutorDrawerExpanded, activeSegment, playSegment, stepSegment])
+  }, [libraryOpen, reviewOpen, settingsOpen, tutorViewMode, activeSegment, playSegment, stepSegment])
 
   // Load SQLite tutor threads for active video & all study notes
   useEffect(() => {
@@ -2035,8 +2072,8 @@ export function App() {
         segId: targetSeg?.id,
       })
       if (params.expandDrawer) {
-        setTutorDrawerExpanded(true)
-      } else if (!tutorDrawerExpanded) {
+        setTutorViewMode('drawer')
+      } else if (tutorViewMode === 'inline') {
         setTutorTabActive(true)
       }
       tutorReqCounterRef.current += 1
@@ -2047,7 +2084,7 @@ export function App() {
         autoSend: params.autoSend,
       })
     },
-    [dataset, activeSegment, surroundingContext, inspected?.term, tutorDrawerExpanded]
+    [dataset, activeSegment, surroundingContext, inspected?.term, tutorViewMode]
   )
 
   const handleUpsertTutorThread = useCallback((thread: TutorThread) => {
@@ -2531,9 +2568,9 @@ export function App() {
           </button>
 
           <button
-            className={`btn ${tutorDrawerExpanded ? 'btn-primary' : 'btn-ghost'}`}
-            onClick={() => setTutorDrawerExpanded((v) => !v)}
-            title={`随时打开${getAiAssistantLabel(settings)}宽屏追问抽屉 (快捷键 ⌘J)`}
+            className={`btn ${tutorViewMode !== 'inline' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setTutorViewMode((cur) => (cur === 'inline' ? 'drawer' : 'inline'))}
+            title={`随时打开${getAiAssistantLabel(settings)}宽屏追问抽屉或大窗口 (快捷键 ⌘J)`}
           >
             <Sparkles size={14} /> 问{getAiAssistantLabel(settings)}
             <span className="kbd-mini">⌘J</span>
@@ -3616,11 +3653,11 @@ export function App() {
               onInspectExpression={(ex) => inspectExpression(ex, { pin: true })}
               onRetryLookup={triggerDictionaryLookup}
               onOpenSettings={() => setSettingsOpen(true)}
-              tutorTabActive={tutorTabActive && !tutorDrawerExpanded}
+              tutorTabActive={tutorTabActive && tutorViewMode === 'inline'}
               tutorMessageCount={activeTutorMsgCount}
               onActivateTutorTab={(active) => {
                 setTutorTabActive(active)
-                if (active) setTutorDrawerExpanded(false)
+                if (active) setTutorViewMode('inline')
               }}
               onQuickAskTutor={(params) =>
                 triggerTutorAsk({
@@ -3631,14 +3668,17 @@ export function App() {
                 })
               }
               tutorSlot={
-                !tutorDrawerExpanded ? (
+                tutorViewMode === 'inline' ? (
                   <TutorPanel
                     anchor={tutorAnchor}
                     settings={settings}
                     threads={tutorThreads}
                     pendingRequest={pendingTutorRequest}
-                    expanded={false}
-                    onToggleExpand={() => setTutorDrawerExpanded(true)}
+                    viewMode="inline"
+                    onChangeViewMode={(next) => {
+                      setTutorViewMode(next)
+                      if (next === 'inline') setTutorTabActive(true)
+                    }}
                     onConsumePendingRequest={(id) =>
                       setPendingTutorRequest((cur) => (cur?.id === id ? null : cur))
                     }
@@ -3695,25 +3735,37 @@ export function App() {
         />
       )}
 
-      {/* Expanded Frosted-Glass Slide-Over Tutor Drawer (⌘J) */}
-      {dataset && tutorDrawerExpanded && (
+      {/* Expanded Tutor Window: Resizable Side Slide-Over Drawer OR Spacious Centered Modal (⌘J) */}
+      {dataset && tutorViewMode !== 'inline' && (
         <div
-          className="tutor-drawer-backdrop"
-          onClick={() => setTutorDrawerExpanded(false)}
+          className={tutorViewMode === 'modal' ? 'tutor-modal-backdrop' : 'tutor-drawer-backdrop'}
+          onClick={() => setTutorViewMode('inline')}
         >
           <div
-            className="tutor-drawer-shell"
+            className={tutorViewMode === 'modal' ? 'tutor-modal-shell' : 'tutor-drawer-shell'}
+            style={
+              tutorViewMode === 'drawer'
+                ? { width: `min(${tutorDrawerWidth}px, 94vw)` }
+                : undefined
+            }
             onClick={(e) => e.stopPropagation()}
           >
+            {tutorViewMode === 'drawer' && (
+              <div
+                className="tutor-drawer-resize-handle"
+                title="向左拖动可自由拉宽追问抽屉"
+                onMouseDown={startResizeTutorDrawer}
+              />
+            )}
             <TutorPanel
               anchor={tutorAnchor}
               settings={settings}
               threads={tutorThreads}
               pendingRequest={pendingTutorRequest}
-              expanded={true}
-              onToggleExpand={() => {
-                setTutorDrawerExpanded(false)
-                setTutorTabActive(true)
+              viewMode={tutorViewMode}
+              onChangeViewMode={(next) => {
+                setTutorViewMode(next)
+                if (next === 'inline') setTutorTabActive(true)
               }}
               onConsumePendingRequest={(id) =>
                 setPendingTutorRequest((cur) => (cur?.id === id ? null : cur))

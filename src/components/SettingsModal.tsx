@@ -351,6 +351,26 @@ export function SettingsModal({
 
               <div className="setting-row">
                 <div>
+                  <div className="setting-name">慢读听辨倍速（AI 追问 / 划词 / 笔记）</div>
+                  <div className="setting-desc">
+                    点英文短语本身为 1x 原速；点慢速标签或划词「慢读」时按此倍速细听连读与重音
+                  </div>
+                </div>
+                <select
+                  className="mini-select"
+                  value={settings.slowSpeechRate ?? 0.75}
+                  onChange={(e) => update('slowSpeechRate', Number(e.target.value))}
+                >
+                  <option value={0.6}>0.6x（极慢逐音）</option>
+                  <option value={0.7}>0.7x（偏慢）</option>
+                  <option value={0.75}>0.75x（推荐）</option>
+                  <option value={0.8}>0.8x（清晰跟读）</option>
+                  <option value={0.85}>0.85x（自然稍慢）</option>
+                </select>
+              </div>
+
+              <div className="setting-row">
+                <div>
                   <div className="setting-name">默认开启单句循环 (L)</div>
                   <div className="setting-desc">点击任意一句后自动反复循环该句</div>
                 </div>

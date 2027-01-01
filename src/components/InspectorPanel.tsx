@@ -745,22 +745,24 @@ export function InspectorPanel({
           )}
           <button
             type="button"
-            className={`follow-pill ${followMode ? 'following' : 'pinned'}`}
+            className={`follow-icon-btn ${followMode ? 'following' : 'pinned'}`}
             onClick={onToggleFollowMode}
+            aria-label={
+              inspectorMode.kind === 'editing'
+                ? '编辑中 · 已锁定'
+                : followMode
+                  ? '跟随字幕'
+                  : '已锁定 · 恢复跟随'
+            }
             title={
               inspectorMode.kind === 'editing'
                 ? '正在编辑词本备注，已临时锁定防播放覆盖（保存或取消后自动恢复）'
                 : followMode
-                  ? '当前自动跟随正在播放的字幕句（点词/查释会自动锁定防打断）'
-                  : '已锁定当前词条不被播放刷走，点击恢复自动跟随字幕'
+                  ? '跟随字幕中：自动随播放切换当前词条（点此锁定）'
+                  : '已锁定当前词条不被播放刷走（点此恢复自动跟随字幕）'
             }
           >
-            {followMode ? <Link2 size={11} /> : <Pin size={11} />}
-            {inspectorMode.kind === 'editing'
-              ? '编辑中 · 已锁定'
-              : followMode
-                ? '跟随字幕'
-                : '已锁定 · 恢复跟随'}
+            {followMode ? <Link2 size={13} /> : <Pin size={13} />}
           </button>
         </div>
       </div>

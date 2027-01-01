@@ -233,11 +233,15 @@ export function SelectionAskPopover({
         <button
           type="button"
           className="sel-pop-btn"
-          title="0.75x 慢速朗读选中片段"
+          title={`按 ${settings.slowSpeechRate ?? 0.75}x 慢速朗读选中片段（可在「设置 → 播放与发音」调整慢读倍速）`}
           onClick={() => {
             const textToSpeak = sel.text
             clearSelection()
-            void playNaturalSpeech({ text: textToSpeak, settings, playbackRate: 0.75 })
+            void playNaturalSpeech({
+              text: textToSpeak,
+              settings,
+              playbackRate: settings.slowSpeechRate ?? 0.75,
+            })
           }}
         >
           <Volume2 size={12} /> 慢读

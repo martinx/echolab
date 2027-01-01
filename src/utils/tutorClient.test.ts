@@ -4,6 +4,10 @@ import {
   buildTutorQuickChips,
   buildTutorSystemPrompt,
   exportStudyNotesToMarkdown,
+  formatDurationCompact,
+  formatMessageTimestamp,
+  formatSlowRateLabel,
+  formatTutorMetricsSummary,
   inferStudyNoteTag,
   parseTutorReplySegments,
 } from './tutorClient'
@@ -87,5 +91,25 @@ describe('tutorClient (interactive follow-up, speakable phrase parsing, tagging 
     expect(md).toContain('⏱ 02:56')
     expect(md).toContain('**going to** 缩读成 **gonna**')
     expect(md).not.toContain('[[')
+  })
+
+  test('formats timestamps, slow speech rate labels, and Ollama TTFT/throughput telemetry cleanly', () => {
+    const base = new Date(2027, 0, 2, 14, 35, 10).getTime()
+    const sameDay = new Date(2027, 0, 2, 9, 5, 0).getTime()
+    const prevDay = new Date(2027, 0, 1, 22, 18, 0).getTime()
+    expect(formatMessageTimestamp(sameDay, base)).toBe('09:05')
+    expect(formatMessageTimestamp(prevDay, base)).toBe('01-01 22:18')
+    expect(formatSlowRateLabel(0.75)).toBe('0.75x')
+    expect(formatSlowRateLabel(0.7)).toBe('0.7x')
+    expect(formatDurationCompact(840)).toBe('840ms')
+    expect(formatDurationCompact(16420)).toBe('16.4s')
+    expect(
+      formatTutorMetricsSummary({
+        ttftMs: 1320,
+        totalMs: 16420,
+        evalTokens: 214,
+        tokensPerSec: 13.0,
+      })
+    ).toBe('首字 1.3s · 总计 16.4s · 214 tok · 13.0 tok/s')
   })
 })
