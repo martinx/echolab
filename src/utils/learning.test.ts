@@ -3,7 +3,9 @@ import { extractYouTubeId } from './dictionary'
 import { applySrsRating, normalizeWordbookEntry } from './storage'
 import {
   buildCustomDataset,
+  buildDatasetFromCues,
   buildSlicesFromSegments,
+  cleanCaptionText,
   formatSliceDurationLabel,
   parseTranscriptText,
 } from './transcriptParser'
@@ -76,6 +78,30 @@ Test.`
     expect(cues[0].text).toBe('Dario Amodei is TIME Person of the Year.')
     expect(cues[1].start).toBe(4)
     expect(cues[1].text).toBe('He leads Anthropic under the hood.')
+  })
+
+  test('decodes HTML entities (&gt;&gt;, &#39;, &amp;) and strips YouTube speaker chevrons', () => {
+    expect(cleanCaptionText('&gt;&gt; It&#39;s &quot;A &amp; B&quot;&nbsp;now.')).toBe(
+      'It\'s "A & B" now.'
+    )
+    expect(cleanCaptionText('&amp;gt;&amp;gt; Hello >> world')).toBe('Hello world')
+
+    const vtt = `WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+&gt;&gt; Dario&#39;s team builds &quot;Claude&quot; &amp; safety tools.`
+    const cues = parseTranscriptText(vtt)
+    expect(cues[0].text).toBe('Dario\'s team builds "Claude" & safety tools.')
+
+    const built = buildDatasetFromCues({
+      youtubeId: 'owfR2IAV-dk',
+      title: 'Test',
+      speakers: 'TIME',
+      accent: 'US English',
+      tags: [],
+      cues: [{ start: 0, end: 3, text: '&gt;&gt; We&#x27;re scaling fast.' }],
+    })
+    expect(built.dataset.segments[0].text).toBe("We're scaling fast.")
   })
 
   test('buildSlicesFromSegments dynamically re-slices according to configured minutes', () => {

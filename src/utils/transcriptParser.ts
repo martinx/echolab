@@ -1,6 +1,50 @@
 import type { ExpressionItem, Segment, Slice, VideoDataset, VideoMeta } from '../types'
 import { getBuiltinLexiconEntries } from './lexicon'
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  ndash: '–',
+  mdash: '—',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  hellip: '…',
+}
+
+/**
+ * Decodes HTML entities (including double-encoded `&amp;gt;&amp;gt;` from YouTube VTT/XML),
+ * strips inline caption tags, and removes YouTube speaker-turn `>>` chevrons.
+ */
+export function cleanCaptionText(raw: string): string {
+  if (!raw) return ''
+  let text = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    text = text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (full, code: string) => {
+      const lower = code.toLowerCase()
+      if (lower.startsWith('#x')) {
+        const cp = Number.parseInt(lower.slice(2), 16)
+        return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : full
+      }
+      if (lower.startsWith('#')) {
+        const cp = Number.parseInt(lower.slice(1), 10)
+        return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : full
+      }
+      return NAMED_HTML_ENTITIES[lower] ?? full
+    })
+  }
+  return text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/(^|\s)>>+\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function parseTimestampToSec(raw: string): number {
   const clean = raw.trim().replace(',', '.')
   const parts = clean.split(':').map((n) => Number(n))
@@ -44,12 +88,7 @@ export function parseTranscriptText(rawInput: string, defaultSpeaker = 'Speaker'
       const timeLineIdx = lines.findIndex((l) => l.includes('-->'))
       if (timeLineIdx === -1) continue
       const [startRaw, endRaw] = lines[timeLineIdx].split('-->').map((p) => p.trim().split(' ')[0])
-      const body = lines
-        .slice(timeLineIdx + 1)
-        .join(' ')
-        .replace(/<[^>]+>/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
+      const body = cleanCaptionText(lines.slice(timeLineIdx + 1).join(' '))
       if (!body) continue
       const start = parseTimestampToSec(startRaw)
       const rawEnd = parseTimestampToSec(endRaw)
@@ -81,17 +120,20 @@ export function parseTranscriptText(rawInput: string, defaultSpeaker = 'Speaker'
       const start = parseTimestampToSec(m[1])
       if (m[2] && m[2].trim()) {
         pendingStart = null
-        parsed.push({ start, end: start + 8, speaker: defaultSpeaker, text: m[2].trim() })
+        const body = cleanCaptionText(m[2])
+        if (body) parsed.push({ start, end: start + 8, speaker: defaultSpeaker, text: body })
       } else {
         // Standalone timestamp line from YouTube "Show transcript" panel; next non-timestamp line is its text
         pendingStart = start
       }
     } else if (pendingStart !== null) {
-      parsed.push({ start: pendingStart, end: pendingStart + 8, speaker: defaultSpeaker, text: line })
+      const body = cleanCaptionText(line)
+      if (body) parsed.push({ start: pendingStart, end: pendingStart + 8, speaker: defaultSpeaker, text: body })
       pendingStart = null
     } else if (parsed.length > 0) {
       // Continuation line for the previous cue
-      parsed[parsed.length - 1].text = `${parsed[parsed.length - 1].text} ${line}`.trim()
+      const cont = cleanCaptionText(line)
+      if (cont) parsed[parsed.length - 1].text = `${parsed[parsed.length - 1].text} ${cont}`.trim()
     }
   }
   for (let i = 0; i < parsed.length - 1; i++) {
@@ -211,7 +253,7 @@ export function buildDatasetFromCues(params: {
   const defaultSpeaker = params.speakers.split(',')[0]?.trim() || 'Speaker'
   const normalized: RawCue[] = []
   for (const raw of params.cues) {
-    const cleanText = String(raw?.text || '').replace(/\s+/g, ' ').trim()
+    const cleanText = cleanCaptionText(String(raw?.text || ''))
     if (!cleanText) continue
     const start = Math.round(Math.max(0, Number(raw.start) || 0) * 1000) / 1000
     const rawEnd = Math.round(Math.max(start + 0.1, Number(raw.end) || start + 2) * 1000) / 1000

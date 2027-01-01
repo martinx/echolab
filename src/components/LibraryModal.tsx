@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ClipboardPaste,
   Copy,
   Download,
@@ -76,6 +77,8 @@ export function LibraryModal({
   const [query, setQuery] = useState('')
   const [accentFilter, setAccentFilter] = useState<string>('全部')
   const [tagFilter, setTagFilter] = useState<string>('全部')
+  const [expandAccents, setExpandAccents] = useState(false)
+  const [expandTags, setExpandTags] = useState(false)
   const [cursor, setCursor] = useState(0)
 
   // Inline video metadata editor
@@ -128,20 +131,68 @@ export function LibraryModal({
     }
   }, [open, mode])
 
+  // Smart ranking: combine recency (newest imported videos) + usage frequency
   const allAccents = useMemo(() => {
-    const s = new Set<string>()
-    videos.forEach((v) => {
+    const stats = new Map<string, { count: number; firstIdx: number }>()
+    videos.forEach((v, idx) => {
       const a = (v.accent || '').trim()
-      if (a) s.add(a)
+      if (!a) return
+      const cur = stats.get(a)
+      if (cur) cur.count += 1
+      else stats.set(a, { count: 1, firstIdx: idx })
     })
-    return ['全部', ...Array.from(s)]
+    const sorted = Array.from(stats.entries())
+      .sort((a, b) => {
+        const scoreA = a[1].count + (a[1].firstIdx === 0 ? 3 : a[1].firstIdx === 1 ? 1 : 0)
+        const scoreB = b[1].count + (b[1].firstIdx === 0 ? 3 : b[1].firstIdx === 1 ? 1 : 0)
+        if (scoreB !== scoreA) return scoreB - scoreA
+        return a[1].firstIdx - b[1].firstIdx
+      })
+      .map(([k]) => k)
+    return ['全部', ...sorted]
   }, [videos])
 
   const allTags = useMemo(() => {
-    const s = new Set<string>()
-    videos.forEach((v) => v.tags.forEach((t) => s.add(t)))
-    return ['全部', ...Array.from(s)]
+    const stats = new Map<string, { count: number; firstIdx: number }>()
+    videos.forEach((v, idx) => {
+      v.tags.forEach((raw) => {
+        const t = raw.trim()
+        if (!t) return
+        const cur = stats.get(t)
+        if (cur) cur.count += 1
+        else stats.set(t, { count: 1, firstIdx: idx })
+      })
+    })
+    const sorted = Array.from(stats.entries())
+      .sort((a, b) => {
+        const scoreA = a[1].count + (a[1].firstIdx === 0 ? 3 : a[1].firstIdx === 1 ? 1 : 0)
+        const scoreB = b[1].count + (b[1].firstIdx === 0 ? 3 : b[1].firstIdx === 1 ? 1 : 0)
+        if (scoreB !== scoreA) return scoreB - scoreA
+        return a[1].firstIdx - b[1].firstIdx
+      })
+      .map(([k]) => k)
+    return ['全部', ...sorted]
   }, [videos])
+
+  const visibleAccents = useMemo(() => {
+    const MAX_COLLAPSED = 4 // '全部' + top 3 accents
+    if (expandAccents || allAccents.length <= MAX_COLLAPSED) return allAccents
+    const base = allAccents.slice(0, MAX_COLLAPSED)
+    if (accentFilter !== '全部' && !base.includes(accentFilter)) {
+      return [...base.slice(0, MAX_COLLAPSED - 1), accentFilter]
+    }
+    return base
+  }, [allAccents, expandAccents, accentFilter])
+
+  const visibleTags = useMemo(() => {
+    const MAX_COLLAPSED = 6 // '全部' + top 5 tags
+    if (expandTags || allTags.length <= MAX_COLLAPSED) return allTags
+    const base = allTags.slice(0, MAX_COLLAPSED)
+    if (tagFilter !== '全部' && !base.includes(tagFilter)) {
+      return [...base.slice(0, MAX_COLLAPSED - 1), tagFilter]
+    }
+    return base
+  }, [allTags, expandTags, tagFilter])
 
   const accentSuggestions = useMemo(() => {
     const s = new Set<string>(ACCENT_SUGGESTIONS)
@@ -453,9 +504,9 @@ export function LibraryModal({
             </div>
 
             <div className="lib-filters">
-              <div className="filter-group">
+              <div className={`filter-group ${expandAccents ? '' : 'filter-group-single'}`}>
                 <span className="filter-label">口音：</span>
-                {allAccents.map((a) => (
+                {visibleAccents.map((a) => (
                   <button
                     key={a}
                     className={accentFilter === a ? 'pill active' : 'pill'}
@@ -464,10 +515,28 @@ export function LibraryModal({
                     {a}
                   </button>
                 ))}
+                {allAccents.length > 4 && (
+                  <button
+                    type="button"
+                    className="pill pill-expand-btn"
+                    onClick={() => setExpandAccents((v) => !v)}
+                    title={expandAccents ? '收起更多口音' : `展开全部 ${allAccents.length - 1} 种口音`}
+                  >
+                    {expandAccents ? (
+                      <>
+                        <ChevronUp size={12} /> 收起
+                      </>
+                    ) : (
+                      <>
+                        <Plus size={11} /> {allAccents.length - visibleAccents.length}
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
-              <div className="filter-group">
+              <div className={`filter-group ${expandTags ? '' : 'filter-group-single'}`}>
                 <span className="filter-label">主题：</span>
-                {allTags.slice(0, 10).map((t) => (
+                {visibleTags.map((t) => (
                   <button
                     key={t}
                     className={tagFilter === t ? 'pill active' : 'pill'}
@@ -476,6 +545,24 @@ export function LibraryModal({
                     {t}
                   </button>
                 ))}
+                {allTags.length > 6 && (
+                  <button
+                    type="button"
+                    className="pill pill-expand-btn"
+                    onClick={() => setExpandTags((v) => !v)}
+                    title={expandTags ? '收起更多主题' : `展开全部 ${allTags.length - 1} 个主题`}
+                  >
+                    {expandTags ? (
+                      <>
+                        <ChevronUp size={12} /> 收起
+                      </>
+                    ) : (
+                      <>
+                        <Plus size={11} /> {allTags.length - visibleTags.length}
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 

@@ -200,6 +200,22 @@ class TestSelfHealingYoutubeAuth(unittest.TestCase):
             auto_import.detect_installed_browsers = orig_browsers
             auto_import.find_default_cookies_file = orig_default_file
 
+    def test_vtt_parser_decodes_html_entities_and_strips_speaker_chevrons(self):
+        vtt = (
+            "WEBVTT\n\n"
+            "00:00:01.000 --> 00:00:04.000\n"
+            "&gt;&gt; It&#39;s &quot;AI &amp; Safety&quot;.\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".vtt", delete=False, encoding="utf-8") as f:
+            f.write(vtt)
+            path = f.name
+        try:
+            segs = auto_import.parse_vtt_file(path, "TIME", [])
+            self.assertEqual(len(segs), 1)
+            self.assertEqual(segs[0]["text"], 'It\'s "AI & Safety".')
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()

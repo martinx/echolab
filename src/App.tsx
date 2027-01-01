@@ -66,10 +66,12 @@ import {
   waitForInteractiveAiIdle,
 } from './utils/aiBundleClient'
 import {
+  analyzeSentenceWithAi,
   analyzeTermWithAi,
   getCachedSliceIdioms,
   hashTextContent,
   mineSliceIdiomsWithAi,
+  saveCachedSentenceAnalysis,
   saveCachedSliceIdioms,
   saveCachedTermAnalysis,
   warmupLocalAiModel,
@@ -920,7 +922,79 @@ export function App() {
           }
         }
 
-        // Step B: Deep-dive top 3 expressions/mined idioms in this slice for instant 0ms AI tab opens
+        // Step B: Preheat the lead sentence of this slice so Sentence Spotlight opens at 0ms without clicking
+        const leadSeg = segs[0]
+        if (leadSeg && !cancelled) {
+          const latestProfSent = bundleRef.current?.profiles?.[targetProfile.profileKey]
+          if (!latestProfSent?.sentenceAnalyses?.[leadSeg.id]) {
+            await waitWhileInteractiveBusy()
+            if (cancelled) return
+            if (!bundleRef.current?.profiles?.[targetProfile.profileKey]?.sentenceAnalyses?.[leadSeg.id]) {
+              setPreloadStatus({
+                running: true,
+                yielding: false,
+                doneSlices: countSavedSlicesInTarget(),
+                targetSlices: total,
+                activeSliceId: null,
+                currentLabel: `切分 ${sl.startTs} · 预热首句整句拆解`,
+              })
+              stepAbort = new AbortController()
+              try {
+                const sentRes = await analyzeSentenceWithAi({
+                  settings: targetSettings,
+                  videoTitle: targetTitle,
+                  segId: leadSeg.id,
+                  sentence: leadSeg.text,
+                  surroundingContext: slicePlainText.slice(0, 600),
+                  signal: stepAbort.signal,
+                })
+                if (cancelled) return
+                saveCachedSentenceAnalysis(
+                  targetVideoId,
+                  leadSeg.id,
+                  sentRes,
+                  targetSettings,
+                  leadSeg.text
+                )
+                const summary = await saveVideoAiItem({
+                  videoId: targetVideoId,
+                  profile: targetProfile,
+                  itemType: 'sentence',
+                  itemKey: leadSeg.id,
+                  contentHash: hashTextContent(leadSeg.text),
+                  payload: sentRes,
+                })
+                applyAiItemToBundleState(
+                  targetVideoId,
+                  targetProfile.profileKey,
+                  'sentence',
+                  leadSeg.id,
+                  sentRes,
+                  summary
+                )
+              } catch {
+                if (cancelled) return
+                if (isInteractiveAiBusy()) {
+                  await waitWhileInteractiveBusy()
+                } else {
+                  setPreloadStatus({
+                    running: false,
+                    yielding: false,
+                    doneSlices: countSavedSlicesInTarget(),
+                    targetSlices: total,
+                    activeSliceId: null,
+                    currentLabel: '',
+                  })
+                  return
+                }
+              } finally {
+                stepAbort = null
+              }
+            }
+          }
+        }
+
+        // Step C: Deep-dive top 3 expressions/mined idioms in this slice for instant 0ms AI tab opens
         const candidates: Array<{ term: string; seg: Segment }> = []
         const seenCand = new Set<string>()
         for (const ex of staticExprs) {

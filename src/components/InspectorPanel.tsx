@@ -228,7 +228,8 @@ export function InspectorPanel({
     }
   }, [inspected?.term])
 
-  // Load cached sentence AI analysis from SQLite video bundle (with offline fallback) or localStorage
+  // Load cached sentence AI analysis from SQLite video bundle (with offline fallback) or localStorage,
+  // and auto-generate in Sentence Spotlight mode when aiAutoPreload is enabled so the user needs zero extra clicks.
   useEffect(() => {
     sentAiGuardRef.current.invalidate()
     sentAiAbortRef.current?.abort()
@@ -250,15 +251,37 @@ export function InspectorPanel({
       setSentAiIsOfflineFallback(fromBundle.isOfflineFallback)
       return
     }
+    const localCached = getCachedSentenceAnalysis(
+      videoId,
+      activeSegment.id,
+      settings,
+      activeSegment.text
+    )
+    if (localCached) {
+      setSentAi(localCached)
+      setSentAiIsOfflineFallback(false)
+      return
+    }
     setSentAiIsOfflineFallback(false)
-    setSentAi(getCachedSentenceAnalysis(videoId, activeSegment.id, settings, activeSegment.text))
+    setSentAi(null)
+
+    // Auto-trigger sentence deep-dive when Sentence Spotlight is visible and auto-preload is ON
+    if (!inspected && settings.aiEnabled && settings.aiAutoPreload && videoId !== 'demo-welcome') {
+      const timer = window.setTimeout(() => {
+        void runSentenceAi(false)
+      }, 450)
+      return () => window.clearTimeout(timer)
+    }
   }, [
     videoId,
     videoAiBundle,
     currentProfile.profileKey,
     allowOfflineFallback,
+    inspected?.term,
     activeSegment?.id,
     activeSegment?.text,
+    settings.aiEnabled,
+    settings.aiAutoPreload,
     settings.aiProvider,
     settings.aiBaseUrl,
     settings.aiModel,

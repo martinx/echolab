@@ -13,6 +13,7 @@ import type {
   VideoMeta,
 } from '../../src/types'
 import type { StorageRepository, UpsertAiItemInput } from './repository'
+import { cleanCaptionText } from '../../src/utils/transcriptParser'
 
 interface VideoRow {
   id: string
@@ -233,7 +234,23 @@ export class SqliteStore implements StorageRepository {
       .get(videoId)
     if (!row) return null
     try {
-      return JSON.parse(row.dataset_json) as VideoDataset
+      const ds = JSON.parse(row.dataset_json) as VideoDataset
+      // Normalize any legacy HTML entities (e.g. &gt;&gt;, &#39;, &amp;) in stored segments/slices on read
+      if (Array.isArray(ds.segments)) {
+        for (const seg of ds.segments) {
+          if (seg.text && (seg.text.includes('&') || seg.text.includes('>>'))) {
+            seg.text = cleanCaptionText(seg.text)
+          }
+        }
+      }
+      if (Array.isArray(ds.slices)) {
+        for (const sl of ds.slices) {
+          if (sl.preview && (sl.preview.includes('&') || sl.preview.includes('>>'))) {
+            sl.preview = cleanCaptionText(sl.preview)
+          }
+        }
+      }
+      return ds
     } catch {
       return null
     }

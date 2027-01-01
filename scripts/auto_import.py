@@ -337,8 +337,10 @@ def parse_vtt_file(path: str, speaker: str, chapters: list[dict]) -> list[dict]:
         raw_end = to_sec(end_s)
         end = round(max(start + 0.1, raw_end), 3)
         body = " ".join(lines[t_idx + 1:])
-        body = re.sub(r"<[^>]+>", "", body)
-        body = html.unescape(re.sub(r"\s+", " ", body)).strip()
+        body = html.unescape(html.unescape(body))
+        body = re.sub(r"<[^>]+>", " ", body)
+        body = re.sub(r"(^|\s)>>+\s*", " ", body)
+        body = re.sub(r"\s+", " ", body).strip()
         if not body:
             continue
         # Only merge identical/rolling auto-caption cues when temporally adjacent (gap <= 1.5s)

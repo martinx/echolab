@@ -1025,9 +1025,29 @@ button {
   flex-wrap: wrap;
 }
 
+.filter-group-single {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.filter-group-single .pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pill-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-style: dashed;
+  color: var(--accent);
+}
+
 .filter-label {
   font-size: 12px;
   color: var(--muted);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .lib-grid {
