@@ -22,6 +22,23 @@ export function getMediaDir(rootDir: string): string {
   return path.resolve(rootDir, 'data', 'media')
 }
 
+export interface MediaCacheProgress {
+  videoId: string
+  mediaType: 'audio' | 'video'
+  status: 'starting' | 'downloading' | 'merging' | 'done' | 'error'
+  percent: number
+  streamIndex: number
+  downloaded?: string
+  total?: string
+  speed?: string
+  eta?: string
+  phaseLabel: string
+  error?: string
+  needsAuth?: boolean
+  localMedia?: LocalMediaInfo | null
+  updatedAt: number
+}
+
 export function isValidMediaVideoId(videoId: string): boolean {
   return SAFE_ID_RE.test(videoId)
 }
@@ -30,6 +47,7 @@ export function isValidMediaVideoId(videoId: string): boolean {
  * Build resilient yt-dlp arguments for caching local offline audio or 720p MP4 video.
  * - Passes `--remote-components ejs:github` alongside `--js-runtimes` so yt-dlp 2026+
  *   can solve YouTube's JS n-challenge (otherwise YouTube hides all audio/video formats).
+ * - Passes `--newline --progress --progress-template` for real-time structured download progress.
  * - Prioritizes `[language^=en]` audio tracks so multi-language AI-dubbed videos
  *   always cache the original English audio instead of a higher-bitrate dubbed track.
  * - Prioritizes H.264 (`avc1`) MP4 for instant universal browser/Safari/QuickTime playback.
@@ -57,6 +75,10 @@ export function buildYtDlpMediaArgs(opts: {
     ...(opts.mediaType === 'video' ? ['--merge-output-format', 'mp4'] : []),
     '--no-playlist',
     '--no-warnings',
+    '--newline',
+    '--progress',
+    '--progress-template',
+    'download:ECHOLAB_DL|%(progress._percent_str)s|%(progress._downloaded_bytes_str)s|%(progress._total_bytes_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '-o',
     opts.outputTemplate,
   ]
@@ -77,6 +99,128 @@ export function buildYtDlpMediaArgs(opts: {
   }
   args.push(`https://www.youtube.com/watch?v=${opts.youtubeId}`)
   return args
+}
+
+function cleanMetricField(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const s = raw.trim()
+  if (!s || s === 'NA' || s === 'N/A' || s === 'Unknown' || s.startsWith('~NA')) return undefined
+  return s
+}
+
+/**
+ * Parse a single stdout/stderr line from yt-dlp into structured progress updates.
+ * For 720p video downloads (2 streams: video then audio), maps stream 1 to 0-72%,
+ * stream 2 to 72-95%, and ffmpeg merge to 97% so the progress bar moves monotonically.
+ */
+export function parseYtDlpProgressLine(
+  rawLine: string,
+  mediaType: 'audio' | 'video',
+  currentStreamIndex: number
+): Partial<MediaCacheProgress> | null {
+  const line = rawLine.trim()
+  if (!line) return null
+
+  if (/^\[download\]\s+Destination:/i.test(line)) {
+    const nextStream = currentStreamIndex + 1
+    const isSecondStream = mediaType === 'video' && nextStream >= 2
+    return {
+      status: 'downloading',
+      streamIndex: nextStream,
+      phaseLabel:
+        mediaType === 'video'
+          ? isSecondStream
+            ? '正在下载英文原声音轨...'
+            : '正在下载 720p 视频流...'
+          : '正在下载英文原声音频...',
+    }
+  }
+
+  if (/^\[(?:Merger|Fixup|ffmpeg|ExtractAudio)\]/i.test(line)) {
+    return {
+      status: 'merging',
+      percent: 97,
+      phaseLabel: mediaType === 'video' ? '正在合并音视频 (ffmpeg)...' : '正在封装音频文件...',
+      speed: undefined,
+      eta: undefined,
+    }
+  }
+
+  if (/^\[youtube\]/i.test(line)) {
+    return {
+      status: 'starting',
+      phaseLabel: '正在解析 YouTube 高速流地址...',
+    }
+  }
+
+  // Structured template: ECHOLAB_DL| 42.3%| 22.10MiB| 52.19MiB| 3.45MiB/s|00:08
+  if (line.startsWith('ECHOLAB_DL|')) {
+    const parts = line.split('|')
+    const pctRaw = (parts[1] || '').replace('%', '').trim()
+    const streamPct = Number.parseFloat(pctRaw)
+    if (!Number.isFinite(streamPct)) return null
+    const clamped = Math.max(0, Math.min(100, streamPct))
+    const effStream = Math.max(1, currentStreamIndex)
+    const overallPct =
+      mediaType === 'video'
+        ? effStream >= 2
+          ? Math.round((72 + clamped * 0.23) * 10) / 10
+          : Math.round(clamped * 0.72 * 10) / 10
+        : Math.round(clamped * 0.98 * 10) / 10
+
+    const phasePrefix =
+      mediaType === 'video'
+        ? effStream >= 2
+          ? '下载英文音轨'
+          : '下载视频流'
+        : '下载英文音频'
+
+    return {
+      status: 'downloading',
+      streamIndex: effStream,
+      percent: overallPct,
+      downloaded: cleanMetricField(parts[2]),
+      total: cleanMetricField(parts[3]),
+      speed: cleanMetricField(parts[4]),
+      eta: cleanMetricField(parts[5]),
+      phaseLabel: `${phasePrefix} ${clamped.toFixed(1)}%`,
+    }
+  }
+
+  // Standard fallback: [download]  42.3% of   52.19MiB at    3.45MiB/s ETA 00:08
+  const stdMatch =
+    /^\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([^\s]+)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?/i.exec(
+      line
+    )
+  if (stdMatch) {
+    const streamPct = Math.max(0, Math.min(100, Number.parseFloat(stdMatch[1])))
+    const effStream = Math.max(1, currentStreamIndex)
+    const overallPct =
+      mediaType === 'video'
+        ? effStream >= 2
+          ? Math.round((72 + streamPct * 0.23) * 10) / 10
+          : Math.round(streamPct * 0.72 * 10) / 10
+        : Math.round(streamPct * 0.98 * 10) / 10
+
+    const phasePrefix =
+      mediaType === 'video'
+        ? effStream >= 2
+          ? '下载英文音轨'
+          : '下载视频流'
+        : '下载英文音频'
+
+    return {
+      status: 'downloading',
+      streamIndex: effStream,
+      percent: overallPct,
+      total: cleanMetricField(stdMatch[2]),
+      speed: cleanMetricField(stdMatch[3]),
+      eta: cleanMetricField(stdMatch[4]),
+      phaseLabel: `${phasePrefix} ${streamPct.toFixed(1)}%`,
+    }
+  }
+
+  return null
 }
 
 export function detectMediaExtAndKind(

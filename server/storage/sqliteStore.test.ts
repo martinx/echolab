@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { VideoDataset, VideoMeta } from '../../src/types'
 import { createEchoLabApp } from '../index'
-import { buildYtDlpMediaArgs } from '../utils/localMedia'
+import { buildYtDlpMediaArgs, parseYtDlpProgressLine } from '../utils/localMedia'
 import { SqliteStore } from './sqliteStore'
 
 const tmpDirs: string[] = []
@@ -242,6 +242,41 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
     expect(videoArgs[vfIdx + 1]).toContain('bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[language^=en][ext=m4a]')
     expect(videoArgs).toContain('--merge-output-format')
     expect(videoArgs).toContain('ejs:github')
+    expect(videoArgs).toContain('--progress-template')
+  })
+
+  test('parseYtDlpProgressLine parses structured template, standard lines, 2-stream video progress, and ffmpeg merge', () => {
+    // 1. Audio structured progress template
+    const audioP = parseYtDlpProgressLine(
+      'ECHOLAB_DL| 50.0%| 26.10MiB| 52.20MiB| 4.10MiB/s|00:06',
+      'audio',
+      1
+    )
+    expect(audioP?.status).toBe('downloading')
+    expect(audioP?.percent).toBe(49)
+    expect(audioP?.downloaded).toBe('26.10MiB')
+    expect(audioP?.total).toBe('52.20MiB')
+    expect(audioP?.speed).toBe('4.10MiB/s')
+    expect(audioP?.eta).toBe('00:06')
+
+    // 2. Video 2-stream monotonic progression (stream 1 = 0..72%, stream 2 = 72..95%, merge = 97%)
+    const d1 = parseYtDlpProgressLine('[download] Destination: data/media/vid.f136.mp4', 'video', 0)
+    expect(d1?.streamIndex).toBe(1)
+    const v50 = parseYtDlpProgressLine(
+      '[download]  50.0% of  123.00MiB at    6.00MiB/s ETA 00:10',
+      'video',
+      1
+    )
+    expect(v50?.percent).toBe(36)
+
+    const d2 = parseYtDlpProgressLine('[download] Destination: data/media/vid.f140.m4a', 'video', 1)
+    expect(d2?.streamIndex).toBe(2)
+    const a50 = parseYtDlpProgressLine('ECHOLAB_DL| 50.0%| 26.0MiB| 52.0MiB| 5.0MiB/s|00:05', 'video', 2)
+    expect(a50?.percent).toBe(83.5)
+
+    const merge = parseYtDlpProgressLine('[Merger] Merging formats into "data/media/vid.mp4"', 'video', 2)
+    expect(merge?.status).toBe('merging')
+    expect(merge?.percent).toBe(97)
   })
 
   test('syncFromPublicDataDir migrates built-in MIT demo-welcome.json + demo-welcome.ai.json', () => {
@@ -500,6 +535,19 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
         new Request('http://127.0.0.1/api/videos/vidHttpTest1/media')
       )
       expect(afterDelMedia.status).toBe(404)
+
+      // Media progress & cancel endpoints work cleanly when idle
+      const progAllRes = await app.handleRequest(new Request('http://127.0.0.1/api/media/progress'))
+      expect(progAllRes.status).toBe(200)
+      const progOneRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media/progress')
+      )
+      expect(progOneRes.status).toBe(200)
+      expect(((await progOneRes.json()) as { progress: unknown }).progress).toBeNull()
+      const cancelIdleRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media/cancel', { method: 'POST' })
+      )
+      expect(cancelIdleRes.status).toBe(200)
 
       // 6b. Local YouTube cookies upload guard, status & delete cleanup
       const badCookieForm = new FormData()

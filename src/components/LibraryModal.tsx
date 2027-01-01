@@ -54,6 +54,21 @@ interface Props {
 const CHROME_STORE_URL =
   'https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl'
 
+interface MediaDownloadProgress {
+  videoId: string
+  mediaType: 'audio' | 'video'
+  status: 'starting' | 'downloading' | 'merging' | 'done' | 'error'
+  percent: number
+  downloaded?: string
+  total?: string
+  speed?: string
+  eta?: string
+  phaseLabel: string
+  error?: string
+  localMedia?: LocalMediaInfo | null
+  updatedAt: number
+}
+
 const ACCENT_SUGGESTIONS = [
   'US English',
   'British English',
@@ -237,6 +252,7 @@ export function LibraryModal({
   const [packMsg, setPackMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [packImporting, setPackImporting] = useState(false)
   const [mediaBusyId, setMediaBusyId] = useState<string | null>(null)
+  const [mediaProgressMap, setMediaProgressMap] = useState<Record<string, MediaDownloadProgress>>({})
   const [cookiesUploading, setCookiesUploading] = useState(false)
   const [mediaAuthGuide, setMediaAuthGuide] = useState<{
     videoId: string
@@ -374,6 +390,50 @@ export function LibraryModal({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, mode, editingId, filtered, cursor, onClose, onSelectVideo])
+
+  // Poll live yt-dlp download progress (works both during active clicks AND if modal was reopened mid-download)
+  const hasActiveMediaJob = useMemo(
+    () =>
+      Boolean(mediaBusyId) ||
+      Object.values(mediaProgressMap).some(
+        (j) => j.status === 'starting' || j.status === 'downloading' || j.status === 'merging'
+      ),
+    [mediaBusyId, mediaProgressMap]
+  )
+
+  useEffect(() => {
+    if (!open || mode !== 'browse') return
+    let cancelled = false
+
+    const pollProgress = async () => {
+      try {
+        const res = await fetch('/api/media/progress')
+        if (!res.ok || cancelled) return
+        const data = (await res.json()) as {
+          ok?: boolean
+          jobs?: Record<string, MediaDownloadProgress>
+        }
+        if (cancelled || !data.jobs) return
+        const nextJobs = data.jobs
+        setMediaProgressMap(nextJobs)
+        for (const [vid, job] of Object.entries(nextJobs)) {
+          if (job.status === 'done' && job.localMedia) {
+            onLocalMediaChanged?.(vid, job.localMedia)
+          }
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }
+
+    void pollProgress()
+    if (!hasActiveMediaJob) return
+    const timer = window.setInterval(() => void pollProgress(), 500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [open, mode, hasActiveMediaJob, onLocalMediaChanged])
 
   // Auto-detect when the user clicks "一键同步 YouTube 登录态" in our EchoLab Companion Extension
   // and immediately resume caching without requiring any extra click.
@@ -605,6 +665,23 @@ export function LibraryModal({
     }
   }
 
+  async function handleCancelMediaCache(videoId: string) {
+    try {
+      await fetch(`/api/videos/${encodeURIComponent(videoId)}/media/cancel`, {
+        method: 'POST',
+      })
+      setMediaProgressMap((prev) => {
+        const next = { ...prev }
+        delete next[videoId]
+        return next
+      })
+      if (mediaBusyId === videoId) setMediaBusyId(null)
+      setPackMsg({ ok: true, text: '已取消本地离线媒体下载。' })
+    } catch {
+      // ignore
+    }
+  }
+
   async function handleCacheYoutubeMedia(
     videoId: string,
     youtubeId: string,
@@ -614,10 +691,18 @@ export function LibraryModal({
     const label = mediaType === 'video' ? '视频 (720p MP4)' : '纯音频 (M4A)'
     setMediaBusyId(videoId)
     setMediaAuthGuide(null)
-    setPackMsg({
-      ok: true,
-      text: `正在通过 yt-dlp 缓存本地${label}到 data/media/（视频约 1–3 分钟，音频约 15–60 秒）...`,
-    })
+    setPackMsg(null)
+    setMediaProgressMap((prev) => ({
+      ...prev,
+      [videoId]: {
+        videoId,
+        mediaType,
+        status: 'starting',
+        percent: 0,
+        phaseLabel: `正在连接 YouTube 并准备${mediaType === 'video' ? '720p 视频' : '英文原声音频'}...`,
+        updatedAt: Date.now(),
+      },
+    }))
     try {
       const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/media/cache`, {
         method: 'POST',
@@ -632,10 +717,20 @@ export function LibraryModal({
       const data = (await res.json()) as {
         ok?: boolean
         needsAuth?: boolean
+        cancelled?: boolean
         localMedia?: LocalMediaInfo | null
         error?: string
       }
       if (!res.ok || !data.ok || !data.localMedia) {
+        setMediaProgressMap((prev) => {
+          const next = { ...prev }
+          delete next[videoId]
+          return next
+        })
+        if (data.cancelled) {
+          setPackMsg({ ok: true, text: '已取消本地离线媒体下载。' })
+          return
+        }
         if (data.needsAuth) {
           setPackMsg(null)
           setMediaAuthGuide({ videoId, youtubeId, title, mediaType, openedAt: Date.now() })
@@ -644,6 +739,11 @@ export function LibraryModal({
         setPackMsg({ ok: false, text: data.error || `缓存本地${label}失败` })
         return
       }
+      setMediaProgressMap((prev) => {
+        const next = { ...prev }
+        delete next[videoId]
+        return next
+      })
       onLocalMediaChanged?.(videoId, data.localMedia)
       const mb = (data.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)
       setPackMsg({
@@ -651,6 +751,11 @@ export function LibraryModal({
         text: `已缓存本地离线${data.localMedia.kind === 'video' ? '视频' : '音频'}（${mb} MB），该视频已实现 100% 离线播放！`,
       })
     } catch {
+      setMediaProgressMap((prev) => {
+        const next = { ...prev }
+        delete next[videoId]
+        return next
+      })
       setPackMsg({ ok: false, text: `缓存本地${label}失败，请确认本机已安装 yt-dlp 或直接绑定本地文件。` })
     } finally {
       setMediaBusyId(null)
@@ -1327,6 +1432,58 @@ export function LibraryModal({
                                   </span>
                                 ))}
                             </div>
+                            {(() => {
+                              const dl = mediaProgressMap[v.id]
+                              if (
+                                !dl ||
+                                (dl.status !== 'starting' &&
+                                  dl.status !== 'downloading' &&
+                                  dl.status !== 'merging')
+                              ) {
+                                return null
+                              }
+                              const metrics = [
+                                dl.downloaded && dl.total
+                                  ? `${dl.downloaded} / ${dl.total}`
+                                  : dl.total || dl.downloaded || '',
+                                dl.speed || '',
+                                dl.eta ? `剩余 ${dl.eta}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                              return (
+                                <div
+                                  className="media-dl-progress-box"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="media-dl-progress-head">
+                                    <span className="media-dl-phase">
+                                      <Loader2 size={12} className="spin" />
+                                      <strong>{dl.phaseLabel}</strong>
+                                      {metrics && <span className="media-dl-metrics">{metrics}</span>}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="media-dl-cancel-btn"
+                                      onClick={() => void handleCancelMediaCache(v.id)}
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                  <div className="media-dl-track">
+                                    <div
+                                      className={`media-dl-fill ${dl.status === 'starting' && dl.percent <= 0 ? 'indeterminate' : ''}`}
+                                      style={{
+                                        width:
+                                          dl.status === 'starting' && dl.percent <= 0
+                                            ? '28%'
+                                            : `${Math.max(2, Math.min(100, dl.percent))}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              )
+                            })()}
                             <div className="lib-progress-row">
                               <div className="progress-track">
                                 <div className="progress-fill" style={{ width: `${pct}%` }} />

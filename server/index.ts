@@ -27,6 +27,8 @@ import {
   detectMediaExtAndKind,
   findLocalMediaForVideo,
   getMediaDir,
+  parseYtDlpProgressLine,
+  type MediaCacheProgress,
 } from './utils/localMedia'
 import { buildZipFromDirectory } from './utils/zipBuilder'
 
@@ -136,16 +138,33 @@ function runSubprocess(params: {
   cwd: string
   env?: NodeJS.ProcessEnv
   timeoutMs: number
+  onLine?: (line: string) => void
+  onSpawn?: (child: ChildProcess) => void
 }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve, reject) => {
     const child = spawn(params.bin, params.args, {
       cwd: params.cwd,
       env: params.env || { ...process.env, PATH: buildCrossPlatformPath() },
     })
+    params.onSpawn?.(child)
     let stdout = ''
     let stderr = ''
+    let stdoutLineBuf = ''
+    let stderrLineBuf = ''
     let timedOut = false
     let settled = false
+
+    const emitLines = (chunk: string, isStderr: boolean) => {
+      if (!params.onLine) return
+      const combined = (isStderr ? stderrLineBuf : stdoutLineBuf) + chunk
+      const parts = combined.split(/\r?\n|\r/)
+      const remainder = parts.pop() || ''
+      if (isStderr) stderrLineBuf = remainder
+      else stdoutLineBuf = remainder
+      for (const line of parts) {
+        if (line.trim()) params.onLine(line)
+      }
+    }
 
     const timer = setTimeout(() => {
       timedOut = true
@@ -164,10 +183,14 @@ function runSubprocess(params: {
     }, params.timeoutMs)
 
     child.stdout.on('data', (d: Buffer) => {
-      if (stdout.length < MAX_SUBPROCESS_OUTPUT_BYTES) stdout += d.toString('utf-8')
+      const s = d.toString('utf-8')
+      if (stdout.length < MAX_SUBPROCESS_OUTPUT_BYTES) stdout += s
+      emitLines(s, false)
     })
     child.stderr.on('data', (d: Buffer) => {
-      if (stderr.length < MAX_SUBPROCESS_OUTPUT_BYTES) stderr += d.toString('utf-8')
+      const s = d.toString('utf-8')
+      if (stderr.length < MAX_SUBPROCESS_OUTPUT_BYTES) stderr += s
+      emitLines(s, true)
     })
     child.on('error', (err) => {
       if (settled) return
@@ -179,6 +202,10 @@ function runSubprocess(params: {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (params.onLine) {
+        if (stdoutLineBuf.trim()) params.onLine(stdoutLineBuf)
+        if (stderrLineBuf.trim()) params.onLine(stderrLineBuf)
+      }
       resolve({ code, stdout, stderr, timedOut })
     })
   })
@@ -378,6 +405,10 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
   // Track in-flight background AI requests so foreground clicks or newer background jobs
   // immediately preempt & cancel them instead of piling up on Ollama's single GPU slot (-np 1).
   const activeBgAiControllers = new Set<AbortController>()
+  const mediaCacheJobs = new Map<
+    string,
+    { progress: MediaCacheProgress; child?: ChildProcess; cancelled?: boolean }
+  >()
 
   function preemptBackgroundAiRequests() {
     for (const bgCtrl of activeBgAiControllers) {
@@ -737,7 +768,55 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         return jsonResponse({ ok: false, error: 'Dataset not found' }, 404)
       }
 
-      // 1b. Local Offline Audio/Video Media APIs (HTTP 206 Range streaming, file bind/upload, 1-click yt-dlp audio cache)
+      // 1b. Local Offline Audio/Video Media APIs (HTTP 206 Range streaming, file bind/upload, 1-click yt-dlp cache + live progress)
+      if (pathname === '/api/media/progress' && req.method === 'GET') {
+        const now = Date.now()
+        const jobs: Record<string, MediaCacheProgress> = {}
+        for (const [vid, entry] of mediaCacheJobs.entries()) {
+          if (
+            (entry.progress.status === 'done' || entry.progress.status === 'error') &&
+            now - entry.progress.updatedAt > 60_000
+          ) {
+            mediaCacheJobs.delete(vid)
+            continue
+          }
+          jobs[vid] = entry.progress
+        }
+        return jsonResponse({ ok: true, jobs })
+      }
+
+      const mediaProgressMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media\/progress$/)
+      if (mediaProgressMatch) {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = mediaProgressMatch[1]
+        const entry = mediaCacheJobs.get(videoId)
+        return jsonResponse({ ok: true, progress: entry?.progress ?? null })
+      }
+
+      const mediaCancelMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media\/cancel$/)
+      if (mediaCancelMatch) {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = mediaCancelMatch[1]
+        const entry = mediaCacheJobs.get(videoId)
+        if (entry) {
+          entry.cancelled = true
+          try {
+            entry.child?.kill('SIGTERM')
+          } catch {
+            // ignore
+          }
+          entry.progress = {
+            ...entry.progress,
+            status: 'error',
+            error: '已取消下载',
+            phaseLabel: '已取消下载',
+            updatedAt: Date.now(),
+          }
+          deleteLocalMediaForVideo(rootDir, videoId)
+        }
+        return jsonResponse({ ok: true, cancelled: Boolean(entry) })
+      }
+
       const mediaStreamMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media$/)
       if (mediaStreamMatch) {
         const videoId = mediaStreamMatch[1]
@@ -845,19 +924,59 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           jsRuntime,
         })
 
+        const jobEntry: { progress: MediaCacheProgress; child?: ChildProcess; cancelled?: boolean } = {
+          progress: {
+            videoId,
+            mediaType,
+            status: 'starting',
+            percent: 0,
+            streamIndex: 0,
+            phaseLabel: `正在连接 YouTube 并准备${mediaType === 'video' ? '720p 视频' : '英文原声音频'}...`,
+            updatedAt: Date.now(),
+          },
+        }
+        mediaCacheJobs.set(videoId, jobEntry)
+
         const res = await runSubprocess({
           bin: ytdlpBin || uvxBin!,
           args,
           cwd: rootDir,
           env: { ...process.env, PATH: buildCrossPlatformPath() },
           timeoutMs: mediaType === 'video' ? 600000 : 300000,
+          onSpawn: (child) => {
+            jobEntry.child = child
+          },
+          onLine: (line) => {
+            const patch = parseYtDlpProgressLine(line, mediaType, jobEntry.progress.streamIndex)
+            if (!patch) return
+            jobEntry.progress = {
+              ...jobEntry.progress,
+              ...patch,
+              percent:
+                typeof patch.percent === 'number'
+                  ? Math.max(jobEntry.progress.percent, patch.percent)
+                  : jobEntry.progress.percent,
+              updatedAt: Date.now(),
+            }
+          },
         })
+        if (jobEntry.cancelled) {
+          deleteLocalMediaForVideo(rootDir, videoId)
+          return jsonResponse({ ok: false, cancelled: true, error: '已取消下载' }, 499)
+        }
         if (res.timedOut) {
           deleteLocalMediaForVideo(rootDir, videoId)
+          jobEntry.progress = {
+            ...jobEntry.progress,
+            status: 'error',
+            phaseLabel: '下载超时',
+            error: `缓存本地${mediaType === 'video' ? '视频' : '音频'}超时，可先下载到本地后点「绑定本地」导入。`,
+            updatedAt: Date.now(),
+          }
           return jsonResponse(
             {
               ok: false,
-              error: `缓存本地${mediaType === 'video' ? '视频' : '音频'}超时，可先下载到本地后点「绑定本地」导入。`,
+              error: jobEntry.progress.error,
             },
             504
           )
@@ -866,13 +985,22 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         if (!found) {
           const errTail = (res.stderr || res.stdout || '').trim().slice(-240)
           const needsAuth = /sign in|bot|cookies|operation not permitted/i.test(errTail)
+          const errMsg = needsAuth
+            ? `YouTube 需要验证登录态后才能后台缓存离线${mediaType === 'video' ? '视频' : '音频'}，请按上方引导用 EchoLab 伴侣插件 1 键同步或直接绑定本地文件。`
+            : `缓存本地${mediaType === 'video' ? '视频' : '音频'}失败：${errTail || '未知错误'}`
+          jobEntry.progress = {
+            ...jobEntry.progress,
+            status: 'error',
+            needsAuth,
+            phaseLabel: needsAuth ? '需要同步 YouTube 登录态' : '下载失败',
+            error: errMsg,
+            updatedAt: Date.now(),
+          }
           return jsonResponse(
             {
               ok: false,
               needsAuth,
-              error: needsAuth
-                ? `YouTube 需要验证登录态后才能后台缓存离线${mediaType === 'video' ? '视频' : '音频'}，请按上方引导 3 步完成配置或直接绑定本地文件。`
-                : `缓存本地${mediaType === 'video' ? '视频' : '音频'}失败：${errTail || '未知错误'}`,
+              error: errMsg,
             },
             400
           )
@@ -890,7 +1018,16 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           }
         }
         const finalMedia = findLocalMediaForVideo(rootDir, videoId)
-        return jsonResponse({ ok: true, localMedia: finalMedia?.info ?? found.info })
+        const resolvedInfo = finalMedia?.info ?? found.info
+        jobEntry.progress = {
+          ...jobEntry.progress,
+          status: 'done',
+          percent: 100,
+          phaseLabel: '离线媒体已就绪',
+          localMedia: resolvedInfo,
+          updatedAt: Date.now(),
+        }
+        return jsonResponse({ ok: true, localMedia: resolvedInfo })
       }
 
       // 2. Per-Video Multi-Model AI Bundle APIs (SQLite row-level UPSERT, zero file bloat)
