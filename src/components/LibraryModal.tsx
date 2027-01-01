@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   Film,
+  HardDrive,
   Loader2,
   Pencil,
   Plus,
@@ -21,7 +22,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import type { AppSettings, EchoLabOfflinePack, VideoDataset, VideoMeta } from '../types'
+import type { AppSettings, EchoLabOfflinePack, LocalMediaInfo, VideoDataset, VideoMeta } from '../types'
 import {
   getVideoOfflinePackExportStatus,
   importOfflineCoursePack,
@@ -47,6 +48,7 @@ interface Props {
     videoId: string,
     patch: { title: string; speakers: string; accent: string; tags: string[] }
   ) => Promise<{ ok: boolean; error?: string }>
+  onLocalMediaChanged?: (videoId: string, localMedia: LocalMediaInfo | null) => void
 }
 
 const CHROME_STORE_URL =
@@ -211,6 +213,7 @@ export function LibraryModal({
   onImportCustomVideo,
   onDeleteVideo,
   onUpdateVideoMeta,
+  onLocalMediaChanged,
 }: Props) {
   const [mode, setMode] = useState<'browse' | 'import'>('browse')
   const [query, setQuery] = useState('')
@@ -233,6 +236,7 @@ export function LibraryModal({
   const [deleteErr, setDeleteErr] = useState<string | null>(null)
   const [packMsg, setPackMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [packImporting, setPackImporting] = useState(false)
+  const [mediaBusyId, setMediaBusyId] = useState<string | null>(null)
 
   // One-input automatic import
   const [urlInput, setUrlInput] = useState('')
@@ -482,6 +486,88 @@ export function LibraryModal({
       setShowManual(true)
     } finally {
       setAutoLoading(false)
+    }
+  }
+
+  async function handleUploadLocalMedia(videoId: string, file: File) {
+    setMediaBusyId(videoId)
+    setPackMsg(null)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/media/upload`, {
+        method: 'POST',
+        body: form,
+      })
+      const data = (await res.json()) as {
+        ok?: boolean
+        localMedia?: LocalMediaInfo | null
+        error?: string
+      }
+      if (!res.ok || !data.ok || !data.localMedia) {
+        setPackMsg({ ok: false, text: data.error || '绑定本地音视频失败' })
+        return
+      }
+      onLocalMediaChanged?.(videoId, data.localMedia)
+      const mb = (data.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)
+      setPackMsg({
+        ok: true,
+        text: `已绑定本地离线${data.localMedia.kind === 'video' ? '视频' : '音频'}（${mb} MB），现在断网也能零缓冲精准播放！`,
+      })
+    } catch {
+      setPackMsg({ ok: false, text: '上传本地音视频失败，请检查本地服务是否运行。' })
+    } finally {
+      setMediaBusyId(null)
+    }
+  }
+
+  async function handleCacheYoutubeAudio(videoId: string) {
+    setMediaBusyId(videoId)
+    setPackMsg({ ok: true, text: '正在通过 yt-dlp 缓存纯音频到本地 data/media/（约 15–60 秒）...' })
+    try {
+      const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/media/cache`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proxy: settings.importProxy,
+          cookies: settings.importCookiesBrowser,
+          cookiesFile: settings.importCookiesFile,
+        }),
+      })
+      const data = (await res.json()) as {
+        ok?: boolean
+        localMedia?: LocalMediaInfo | null
+        error?: string
+      }
+      if (!res.ok || !data.ok || !data.localMedia) {
+        setPackMsg({ ok: false, text: data.error || '缓存本地音频失败' })
+        return
+      }
+      onLocalMediaChanged?.(videoId, data.localMedia)
+      const mb = (data.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)
+      setPackMsg({
+        ok: true,
+        text: `已缓存本地离线音频（${mb} MB），该视频已实现 100% 离线播放！`,
+      })
+    } catch {
+      setPackMsg({ ok: false, text: '缓存本地音频失败，请确认本机已安装 yt-dlp 或直接绑定本地文件。' })
+    } finally {
+      setMediaBusyId(null)
+    }
+  }
+
+  async function handleDeleteLocalMedia(videoId: string) {
+    setMediaBusyId(videoId)
+    try {
+      const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/media`, {
+        method: 'DELETE',
+      })
+      if (res.ok) {
+        onLocalMediaChanged?.(videoId, null)
+        setPackMsg({ ok: true, text: '已清理该视频的本地缓存音视频文件，已自动切回在线播放。' })
+      }
+    } finally {
+      setMediaBusyId(null)
     }
   }
 
@@ -763,6 +849,69 @@ export function LibraryModal({
                             <div className="lib-card-top">
                               <span className="lib-title">{v.title}</span>
                               <div className="wb-card-actions">
+                                {!v.isCustom && v.id !== 'demo-welcome' && (
+                                  v.localMedia ? (
+                                    <span
+                                      className="tiny-action-btn local-media-bound-badge"
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={`已绑定本地离线${v.localMedia.kind === 'video' ? '视频' : '音频'} (${(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`}
+                                    >
+                                      <HardDrive size={11} /> 离线{(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(0)}MB
+                                      <button
+                                        type="button"
+                                        className="inline-x-btn"
+                                        disabled={mediaBusyId === v.id}
+                                        title="移除本地缓存音视频"
+                                        onClick={() => void handleDeleteLocalMedia(v.id)}
+                                      >
+                                        <X size={10} />
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <label
+                                        className="tiny-action-btn"
+                                        title="直接选择本地 .mp4 / .m4a / .mp3 文件绑定离线播放（断网可用、零缓冲）"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        {mediaBusyId === v.id ? (
+                                          <Loader2 size={11} className="spin" />
+                                        ) : (
+                                          <HardDrive size={11} />
+                                        )}{' '}
+                                        绑定本地媒体
+                                        <input
+                                          type="file"
+                                          accept="video/*,audio/*,.mp4,.m4a,.mp3,.webm,.wav,.ogg"
+                                          disabled={mediaBusyId === v.id}
+                                          hidden
+                                          onChange={(e) => {
+                                            const f = e.target.files?.[0]
+                                            e.target.value = ''
+                                            if (f) void handleUploadLocalMedia(v.id, f)
+                                          }}
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        className="tiny-action-btn"
+                                        disabled={mediaBusyId === v.id}
+                                        title="尝试用本机 yt-dlp 一键缓存纯音频到本地 data/media/，实现 100% 离线播放"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          void handleCacheYoutubeAudio(v.id)
+                                        }}
+                                      >
+                                        {mediaBusyId === v.id ? (
+                                          <Loader2 size={11} className="spin" />
+                                        ) : (
+                                          <Download size={11} />
+                                        )}{' '}
+                                        缓存音频
+                                      </button>
+                                    </>
+                                  )
+                                )}
                                 {!v.isCustom &&
                                   (() => {
                                     const exp = getVideoOfflinePackExportStatus(v)

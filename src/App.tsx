@@ -204,6 +204,7 @@ export function App() {
   const [blindMode, setBlindMode] = useState<boolean>(() => loadSettings().defaultBlindMode)
   const [revealedSegIds, setRevealedSegIds] = useState<Record<string, boolean>>({})
   const [isPlaying, setIsPlaying] = useState<boolean>(false)
+  const [preferLocalMedia, setPreferLocalMedia] = useState<boolean>(true)
   const [currentTime, setCurrentTime] = useState<number>(0)
 
   const [inspected, setInspected] = useState<InspectedTerm | null>(null)
@@ -239,6 +240,7 @@ export function App() {
     targetSlices: number
     activeSliceId: string | null
     currentLabel: string
+    lastError: string | null
   }>({
     running: false,
     yielding: false,
@@ -246,6 +248,7 @@ export function App() {
     targetSlices: 0,
     activeSliceId: null,
     currentLabel: '',
+    lastError: null,
   })
 
   const currentAiProfile = useMemo(
@@ -274,6 +277,11 @@ export function App() {
     customVideos.forEach((v) => map.set(v.id, v))
     return Array.from(map.values())
   }, [builtinVideos, customVideos])
+
+  const activeVideoMeta = useMemo(
+    () => allVideos.find((v) => v.id === (dataset?.id || activeVideoId)) ?? null,
+    [allVideos, dataset?.id, activeVideoId]
+  )
 
   const masteredGroupId = useMemo(
     () => wordGroups.find((g) => g.isMastered)?.id || 'mastered',
@@ -743,7 +751,13 @@ export function App() {
     ) {
       setPreloadStatus((prev) =>
         prev.running || prev.yielding || prev.activeSliceId
-          ? { ...prev, running: false, yielding: false, activeSliceId: null, currentLabel: '' }
+          ? {
+              ...prev,
+              running: false,
+              yielding: false,
+              activeSliceId: null,
+              currentLabel: '',
+            }
           : prev
       )
       return
@@ -770,6 +784,8 @@ export function App() {
 
     let cancelled = false
     let stepAbort: AbortController | null = null
+    let consecutiveFailures = 0
+    const MAX_CONSECUTIVE_FAILURES = 3
 
     const completedSliceIds = new Set<string>()
     const countSavedSlicesInTarget = (): number => {
@@ -792,6 +808,7 @@ export function App() {
         doneSlices: countSavedSlicesInTarget(),
         targetSlices: targetSlices.length,
         currentLabel: '前台优先 · 等待当前 AI 完成',
+        lastError: null,
       }))
       await waitForInteractiveAiIdle(() => cancelled, 800)
       if (!cancelled) {
@@ -801,6 +818,44 @@ export function App() {
           currentLabel: prev.yielding ? '恢复后台预热...' : prev.currentLabel,
         }))
       }
+    }
+
+    /**
+     * Handles single-step failures resiliently:
+     * - If interrupted by foreground click -> wait for GPU and signal caller to continue
+     * - If transient timeout / JSON parse error / preemption -> cool down 1.5s and skip just this item
+     * - Only abort the whole queue after MAX_CONSECUTIVE_FAILURES in a row (Ollama genuinely offline)
+     */
+    const handleStepError = async (err: unknown, total: number): Promise<'continue' | 'stop'> => {
+      if (cancelled) return 'stop'
+      if (isInteractiveAiBusy()) {
+        await waitWhileInteractiveBusy()
+        return cancelled ? 'stop' : 'continue'
+      }
+      consecutiveFailures += 1
+      const errMsg = err instanceof Error ? err.message : String(err || '模型调用失败')
+      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        setPreloadStatus({
+          running: false,
+          yielding: false,
+          doneSlices: countSavedSlicesInTarget(),
+          targetSlices: total,
+          activeSliceId: null,
+          currentLabel: '',
+          lastError: `连续 ${MAX_CONSECUTIVE_FAILURES} 次失败已暂停（${errMsg.slice(0, 48)}），可点下方重试`,
+        })
+        return 'stop'
+      }
+      // Transient hiccup (single timeout / parse error / tab preemption): wait briefly and keep going!
+      setPreloadStatus((prev) => ({
+        ...prev,
+        running: true,
+        yielding: false,
+        activeSliceId: null,
+        currentLabel: `单步超时/波动，1.5 秒后继续 (${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES})`,
+      }))
+      await new Promise((r) => window.setTimeout(r, 1500))
+      return cancelled ? 'stop' : 'continue'
     }
 
     const unsubInteractive = subscribeInteractiveAiBusy((busy) => {
@@ -815,6 +870,7 @@ export function App() {
       if (cancelled) return
 
       const total = targetSlices.length
+      setPreloadStatus((prev) => ({ ...prev, lastError: null }))
 
       for (const sl of targetSlices) {
         if (cancelled) return
@@ -854,6 +910,7 @@ export function App() {
               targetSlices: total,
               activeSliceId: sl.id,
               currentLabel: `切分 ${sl.startTs} · 提取地道表达`,
+              lastError: null,
             })
             stepAbort = new AbortController()
             try {
@@ -865,6 +922,7 @@ export function App() {
                 priority: 'background',
               })
               if (cancelled) return
+              consecutiveFailures = 0
               saveCachedSliceIdioms(targetVideoId, sl.id, minedItems, targetSettings, slicePlainText)
               const summary = await saveVideoAiItem({
                 videoId: targetVideoId,
@@ -890,6 +948,7 @@ export function App() {
                 targetSlices: total,
                 activeSliceId: null,
                 currentLabel: `切分 ${sl.startTs} · 已存表达，准备精讲词汇`,
+                lastError: null,
               })
               if (minedItems.length > 0) {
                 void upsertDiscoveredExpressions({
@@ -899,24 +958,11 @@ export function App() {
                   model: targetSettings.aiModel,
                 })
               }
-            } catch {
-              if (cancelled) return
-              if (isInteractiveAiBusy()) {
-                await waitWhileInteractiveBusy()
-                // Re-read in case foreground just mined this slice
-                existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
-                minedItems = existingProf?.sliceIdioms?.[sl.id] ?? []
-              } else {
-                setPreloadStatus({
-                  running: false,
-                  yielding: false,
-                  doneSlices: countSavedSlicesInTarget(),
-                  targetSlices: total,
-                  activeSliceId: null,
-                  currentLabel: '',
-                })
-                return
-              }
+            } catch (err) {
+              const action = await handleStepError(err, total)
+              if (action === 'stop') return
+              existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+              minedItems = existingProf?.sliceIdioms?.[sl.id] ?? []
             } finally {
               stepAbort = null
             }
@@ -938,6 +984,7 @@ export function App() {
                 targetSlices: total,
                 activeSliceId: null,
                 currentLabel: `切分 ${sl.startTs} · 预热首句整句拆解`,
+                lastError: null,
               })
               stepAbort = new AbortController()
               try {
@@ -951,6 +998,7 @@ export function App() {
                   priority: 'background',
                 })
                 if (cancelled) return
+                consecutiveFailures = 0
                 saveCachedSentenceAnalysis(
                   targetVideoId,
                   leadSeg.id,
@@ -974,21 +1022,9 @@ export function App() {
                   sentRes,
                   summary
                 )
-              } catch {
-                if (cancelled) return
-                if (isInteractiveAiBusy()) {
-                  await waitWhileInteractiveBusy()
-                } else {
-                  setPreloadStatus({
-                    running: false,
-                    yielding: false,
-                    doneSlices: countSavedSlicesInTarget(),
-                    targetSlices: total,
-                    activeSliceId: null,
-                    currentLabel: '',
-                  })
-                  return
-                }
+              } catch (err) {
+                const action = await handleStepError(err, total)
+                if (action === 'stop') return
               } finally {
                 stepAbort = null
               }
@@ -1027,7 +1063,6 @@ export function App() {
 
           await waitWhileInteractiveBusy()
           if (cancelled) return
-          // Re-check after waiting in case foreground already analyzed this term
           if (bundleRef.current?.profiles?.[targetProfile.profileKey]?.termAnalyses?.[itemKey]) {
             continue
           }
@@ -1038,6 +1073,7 @@ export function App() {
             targetSlices: total,
             activeSliceId: null,
             currentLabel: `切分 ${sl.startTs} · 精讲 ${ci + 1}/${candidates.length}「${cand.term}」`,
+            lastError: null,
           })
           stepAbort = new AbortController()
           try {
@@ -1051,6 +1087,7 @@ export function App() {
               priority: 'background',
             })
             if (cancelled) return
+            consecutiveFailures = 0
             saveCachedTermAnalysis(
               targetVideoId,
               cand.seg.id,
@@ -1075,21 +1112,9 @@ export function App() {
               res,
               summary
             )
-          } catch {
-            if (cancelled) return
-            if (isInteractiveAiBusy()) {
-              await waitWhileInteractiveBusy()
-            } else {
-              setPreloadStatus({
-                running: false,
-                yielding: false,
-                doneSlices: countSavedSlicesInTarget(),
-                targetSlices: total,
-                activeSliceId: null,
-                currentLabel: '',
-              })
-              return
-            }
+          } catch (err) {
+            const action = await handleStepError(err, total)
+            if (action === 'stop') return
           } finally {
             stepAbort = null
           }
@@ -1103,6 +1128,7 @@ export function App() {
           targetSlices: total,
           activeSliceId: null,
           currentLabel: savedNow < total ? `已完成 ${savedNow}/${total} 段` : '',
+          lastError: null,
         })
       }
 
@@ -1115,6 +1141,7 @@ export function App() {
           targetSlices: total,
           activeSliceId: null,
           currentLabel: '',
+          lastError: null,
         })
       }
     }
@@ -1127,7 +1154,13 @@ export function App() {
       unsubInteractive()
       setPreloadStatus((prev) =>
         prev.yielding || prev.activeSliceId
-          ? { ...prev, running: false, yielding: false, activeSliceId: null, currentLabel: '' }
+          ? {
+              ...prev,
+              running: false,
+              yielding: false,
+              activeSliceId: null,
+              currentLabel: '',
+            }
           : prev
       )
     }
@@ -2355,7 +2388,7 @@ export function App() {
                       />
                     </div>
 
-                    <div className="sidebar-ai-status-line">
+                    <div className="sidebar-ai-status-line" title={preloadStatus.lastError || preloadStatus.currentLabel || ''}>
                       {preloadStatus.running ? (
                         <span className="sidebar-ai-live">
                           <Loader2 size={11} className="spin inline-icon" />{' '}
@@ -2363,6 +2396,8 @@ export function App() {
                             ? preloadStatus.currentLabel
                             : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices} · ${preloadStatus.currentLabel}`}
                         </span>
+                      ) : preloadStatus.lastError ? (
+                        <span className="sidebar-ai-warn">{preloadStatus.lastError}</span>
                       ) : isComplete ? (
                         <span className="sidebar-ai-done">
                           ✓ 全片 AI 已就绪（可在视频库 ⌘K 导出离线包）
@@ -2389,7 +2424,7 @@ export function App() {
                             {preloadPaused ? '继续' : '暂停'}
                           </button>
                         )}
-                        {!isComplete && !preloadFullVideo && effectiveSlices.length > 5 && (
+                        {!isComplete && (!preloadFullVideo || !preloadStatus.running) && effectiveSlices.length > 1 && (
                           <button
                             type="button"
                             className="tiny-action-btn"
@@ -2397,10 +2432,13 @@ export function App() {
                               setPreloadPaused(false)
                               setPreloadFullVideo(true)
                               if (dataset.id === 'demo-welcome') setPreloadForceDemo(true)
+                              setPreloadNonce((n) => n + 1)
                             }}
                             title="后台排队预热该视频的全部切分，完成后可在视频库 (⌘K) 导出完整离线包"
                           >
-                            预热全片 ({effectiveSlices.length}段)
+                            {preloadFullVideo && !preloadStatus.running
+                              ? `继续全片 (${totalSlicesCount - minedCount}段)`
+                              : `预热全片 (${effectiveSlices.length}段)`}
                           </button>
                         )}
                         <button
@@ -2424,6 +2462,10 @@ export function App() {
               <YouTubePlayer
                 ref={playerRef}
                 videoId={dataset.youtubeId}
+                videoTitle={dataset.title}
+                localMedia={activeVideoMeta?.localMedia ?? null}
+                preferLocalMedia={preferLocalMedia}
+                onToggleMediaSource={() => setPreferLocalMedia((v) => !v)}
                 playbackRate={playbackRate}
                 isDemoMode={dataset.id === 'demo-welcome'}
                 demoActiveText={activeSegment?.text || ''}
@@ -2800,6 +2842,12 @@ export function App() {
         onImportCustomVideo={handleImportCustomVideo}
         onDeleteVideo={handleDeleteVideo}
         onUpdateVideoMeta={handleUpdateVideoMeta}
+        onLocalMediaChanged={(vid, localMedia) => {
+          setBuiltinVideos((prev) =>
+            prev.map((v) => (v.id === vid ? { ...v, localMedia } : v))
+          )
+          if (localMedia) setPreferLocalMedia(true)
+        }}
       />
 
       {/* Context Flashcard Review Modal */}

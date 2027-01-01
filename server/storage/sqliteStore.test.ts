@@ -418,7 +418,61 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       expect(zipText).toContain('echolab-companion/manifest.json')
       expect(zipText).toContain('echolab-companion/popup.js')
 
-      // 6. Delete video cascades cleanly
+      // 6. Local offline media upload, HTTP 206 Range streaming, 416 guard, catalog exposure & DELETE cleanup
+      const sampleBytes = new TextEncoder().encode('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+      const form = new FormData()
+      form.append('file', new File([sampleBytes], 'offline-lesson.m4a', { type: 'audio/mp4' }))
+      const upRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media/upload', {
+          method: 'POST',
+          body: form,
+        })
+      )
+      expect(upRes.status).toBe(200)
+      const upJson = (await upRes.json()) as {
+        ok?: boolean
+        localMedia?: { kind?: string; sizeBytes?: number; mimeType?: string }
+      }
+      expect(upJson.ok).toBe(true)
+      expect(upJson.localMedia?.kind).toBe('audio')
+      expect(upJson.localMedia?.sizeBytes).toBe(sampleBytes.byteLength)
+
+      // Catalog /data/videos.json automatically exposes localMedia metadata
+      const catRes = await app.handleRequest(new Request('http://127.0.0.1/data/videos.json'))
+      const catJson = (await catRes.json()) as {
+        videos: Array<{ id: string; localMedia?: { kind?: string } | null }>
+      }
+      expect(catJson.videos.find((v) => v.id === 'vidHttpTest1')?.localMedia?.kind).toBe('audio')
+
+      // HTTP 206 Partial Content byte-range streaming
+      const rangeRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media', {
+          headers: { Range: 'bytes=10-15' },
+        })
+      )
+      expect(rangeRes.status).toBe(206)
+      expect(rangeRes.headers.get('content-range')).toBe(`bytes 10-15/${sampleBytes.byteLength}`)
+      expect(await rangeRes.text()).toBe('ABCDEF')
+
+      // Invalid byte range returns 416 Range Not Satisfiable
+      const badRangeRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media', {
+          headers: { Range: 'bytes=9999-10050' },
+        })
+      )
+      expect(badRangeRes.status).toBe(416)
+
+      // Delete media endpoint removes the local file cleanly
+      const delMediaRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media', { method: 'DELETE' })
+      )
+      expect(delMediaRes.status).toBe(200)
+      const afterDelMedia = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media')
+      )
+      expect(afterDelMedia.status).toBe(404)
+
+      // 7. Delete video cascades cleanly
       const delOk = await app.handleRequest(
         new Request('http://127.0.0.1/api/videos/delete', {
           method: 'POST',

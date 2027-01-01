@@ -20,6 +20,13 @@ import {
 } from '../src/utils/transcriptParser'
 import type { AiItemType, StorageRepository } from './storage/repository'
 import { SqliteStore } from './storage/sqliteStore'
+import {
+  buildMediaRangeResponse,
+  deleteLocalMediaForVideo,
+  detectMediaExtAndKind,
+  findLocalMediaForVideo,
+  getMediaDir,
+} from './utils/localMedia'
 import { buildZipFromDirectory } from './utils/zipBuilder'
 
 const MAX_BODY_BYTES = 256 * 1024 // 256 KB default API body cap
@@ -634,7 +641,11 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
       // 1. Live Video Catalog & Datasets served straight from SQLite (/data/*)
       if (pathname === '/data/videos.json' && req.method === 'GET') {
-        return jsonResponse({ videos: store.listVideos() })
+        const videos = store.listVideos().map((v) => ({
+          ...v,
+          localMedia: findLocalMediaForVideo(rootDir, v.id)?.info ?? null,
+        }))
+        return jsonResponse({ videos })
       }
       if (pathname.startsWith('/data/') && pathname.endsWith('.json') && req.method === 'GET') {
         const rawId = decodeURIComponent(pathname.slice('/data/'.length, -'.json'.length))
@@ -643,6 +654,137 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           if (ds) return jsonResponse(ds)
         }
         return jsonResponse({ ok: false, error: 'Dataset not found' }, 404)
+      }
+
+      // 1b. Local Offline Audio/Video Media APIs (HTTP 206 Range streaming, file bind/upload, 1-click yt-dlp audio cache)
+      const mediaStreamMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media$/)
+      if (mediaStreamMatch) {
+        const videoId = mediaStreamMatch[1]
+        if (req.method === 'GET') {
+          const found = findLocalMediaForVideo(rootDir, videoId)
+          if (!found) return jsonResponse({ ok: false, error: '该视频尚未绑定本地离线音视频' }, 404)
+          return buildMediaRangeResponse(found.filePath, found.info.mimeType, req.headers.get('range'))
+        }
+        if (req.method === 'DELETE') {
+          const removed = deleteLocalMediaForVideo(rootDir, videoId)
+          return jsonResponse({ ok: true, removed })
+        }
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+      }
+
+      const mediaUploadMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media\/upload$/)
+      if (mediaUploadMatch) {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = mediaUploadMatch[1]
+        if (!store.getVideoDataset(videoId)) {
+          return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
+        }
+        const form = await req.formData()
+        const file = form.get('file')
+        if (!(file instanceof File) || file.size <= 0) {
+          return jsonResponse({ ok: false, error: '请选择有效的本地音频或视频文件（.mp4 / .m4a / .mp3 / .webm）' }, 400)
+        }
+        const detected = detectMediaExtAndKind(file.name, file.type)
+        if (!detected) {
+          return jsonResponse(
+            { ok: false, error: `不支持的媒体格式：${file.name}（支持 .mp4 / .m4a / .mp3 / .webm / .wav / .ogg）` },
+            400
+          )
+        }
+        const mediaDir = getMediaDir(rootDir)
+        fs.mkdirSync(mediaDir, { recursive: true })
+        deleteLocalMediaForVideo(rootDir, videoId)
+        const suffix = detected.ext === '.webm' && detected.kind === 'audio' ? '.audio.webm' : detected.ext
+        const destPath = path.resolve(mediaDir, `${videoId}${suffix}`)
+        if (!destPath.startsWith(mediaDir + path.sep)) {
+          return jsonResponse({ ok: false, error: '无效的文件路径' }, 400)
+        }
+        await Bun.write(destPath, file)
+        const found = findLocalMediaForVideo(rootDir, videoId)
+        return jsonResponse({ ok: true, localMedia: found?.info ?? null })
+      }
+
+      const mediaCacheMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media\/cache$/)
+      if (mediaCacheMatch) {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = mediaCacheMatch[1]
+        const ds = store.getVideoDataset(videoId)
+        if (!ds) return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
+        const ytId = ds.youtubeId || videoId
+        if (!/^[A-Za-z0-9_-]{11}$/.test(ytId)) {
+          return jsonResponse({ ok: false, error: '该视频不是标准 YouTube 视频，请直接点击「绑定本地文件」' }, 400)
+        }
+        const payload = await readJsonBody(req)
+        const ytdlpBin = resolveBinary('yt-dlp')
+        const uvxBin = resolveBinary('uvx')
+        if (!ytdlpBin && !uvxBin) {
+          return jsonResponse(
+            { ok: false, error: '本机未检测到 yt-dlp，请先安装 yt-dlp，或直接点击「绑定本地文件」导入本地 .m4a / .mp4。' },
+            400
+          )
+        }
+
+        const mediaDir = getMediaDir(rootDir)
+        fs.mkdirSync(mediaDir, { recursive: true })
+        deleteLocalMediaForVideo(rootDir, videoId)
+
+        const baseArgs = ytdlpBin ? [] : ['yt-dlp']
+        const args = [
+          ...baseArgs,
+          '-f',
+          'bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio',
+          '--no-playlist',
+          '--no-warnings',
+          '-o',
+          path.join(mediaDir, `${videoId}.%(ext)s`),
+        ]
+        if (payload.proxy) args.push('--proxy', String(payload.proxy).trim())
+        if (payload.cookiesFile) {
+          const cf = String(payload.cookiesFile).trim()
+          if (cf && fs.existsSync(cf)) args.push('--cookies', cf)
+        } else if (payload.cookies && payload.cookies !== 'none' && payload.cookies !== 'auto') {
+          args.push('--cookies-from-browser', String(payload.cookies).trim())
+        }
+        const nodeBin = resolveBinary('node')
+        if (nodeBin) args.push('--js-runtimes', `node:${nodeBin}`)
+        args.push(`https://www.youtube.com/watch?v=${ytId}`)
+
+        const res = await runSubprocess({
+          bin: ytdlpBin || uvxBin!,
+          args,
+          cwd: rootDir,
+          env: { ...process.env, PATH: buildCrossPlatformPath() },
+          timeoutMs: 300000,
+        })
+        if (res.timedOut) {
+          deleteLocalMediaForVideo(rootDir, videoId)
+          return jsonResponse({ ok: false, error: '缓存本地音频超时（300s），可改用手动下载后点「绑定本地文件」。' }, 504)
+        }
+        const found = findLocalMediaForVideo(rootDir, videoId)
+        if (!found) {
+          const errTail = (res.stderr || res.stdout || '').trim().slice(-240)
+          const needsAuth = /sign in|bot|cookies|operation not permitted/i.test(errTail)
+          return jsonResponse(
+            {
+              ok: false,
+              error: needsAuth
+                ? '当前代理节点触发了 YouTube 登录校验，无法后台拉取音频；你可以用常用下载器保存 .m4a / .mp4 后，点视频卡片的「绑定本地文件」直接离线播放。'
+                : `缓存本地音频失败：${errTail || '未知错误'}`,
+            },
+            400
+          )
+        }
+        // If yt-dlp downloaded .webm audio, rename to .audio.webm so player renders sleek audio UI instead of black video box
+        if (found.info.filename.endsWith('.webm') && !found.info.filename.endsWith('.audio.webm')) {
+          const renamed = path.join(mediaDir, `${videoId}.audio.webm`)
+          try {
+            fs.renameSync(found.filePath, renamed)
+          } catch {
+            // ignore
+          }
+        }
+        const finalMedia = findLocalMediaForVideo(rootDir, videoId)
+        return jsonResponse({ ok: true, localMedia: finalMedia?.info ?? found.info })
       }
 
       // 2. Per-Video Multi-Model AI Bundle APIs (SQLite row-level UPSERT, zero file bloat)
@@ -890,6 +1032,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           return jsonResponse({ ok: false, error: '内置 MIT 演练课程不支持删除' }, 400)
         }
         const deleted = store.deleteVideo(id)
+        deleteLocalMediaForVideo(rootDir, id)
         // Also remove legacy flat file if it existed on disk so syncFromPublicDataDir won't re-import it
         const legacyDsPath = path.resolve(dataDir, `${id}.json`)
         if (legacyDsPath.startsWith(dataDir + path.sep) && fs.existsSync(legacyDsPath)) {

@@ -53,6 +53,14 @@ export interface AiBundleSummary {
   updatedAt: number
 }
 
+export interface LocalMediaInfo {
+  kind: 'audio' | 'video'
+  filename: string
+  mimeType: string
+  sizeBytes: number
+  url: string
+}
+
 export interface VideoMeta {
   id: string
   youtubeId: string
@@ -67,6 +75,7 @@ export interface VideoMeta {
   recommendedStartSlice?: number
   isCustom?: boolean
   aiBundles?: AiBundleSummary[]
+  localMedia?: LocalMediaInfo | null
 }
 
 export interface VideoDataset {
