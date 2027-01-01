@@ -741,6 +741,10 @@
             <span data-lang="en">Features</span>
             <span data-lang="zh">核心特性</span>
           </a>
+          <a href="#extension">
+            <span data-lang="en">Extension</span>
+            <span data-lang="zh">浏览器插件</span>
+          </a>
           <a href="#models">
             <span data-lang="en">Local LLMs</span>
             <span data-lang="zh">本地大模型</span>
@@ -782,8 +786,8 @@
       <div class="container">
         <div class="pill-badge">
           <span class="dot-live"></span>
-          <span data-lang="en">MIT Open Source · Local-First · Ollama &amp; OpenAI-Compatible</span>
-          <span data-lang="zh">MIT 开源 · 纯本地隐私优先 · 深度集成 Ollama 本地大模型</span>
+          <span data-lang="en">MIT Open Source · Bun SQLite · Chrome Extension · Local Ollama &amp; Docker</span>
+          <span data-lang="zh">MIT 开源 · Bun 原生 SQLite · Chrome 伴侣插件 · 本机 Ollama &amp; Docker</span>
         </div>
 
         <h1>
@@ -798,17 +802,26 @@
         <p class="hero-sub">
           <span data-lang="en">
             EchoLab is a local-first listening, shadowing, and speaking studio built for engineers.
-            Start immediately with the built-in MIT demo lesson, or import YouTube talks with available English transcripts to slice drills, uncover idioms with your local LLM, shadow sentence-by-sentence, and review with context-cloze flashcards.
+            Start immediately with the built-in MIT offline demo, or 1-click send any YouTube video from Chrome/Arc/Edge via the Companion Extension—backed by Bun native SQLite, multi-model AI isolation, preemptible background preloading, and shareable offline course packs.
           </span>
           <span data-lang="zh">
-            专为开发者与技术从业者打造的本地优先英语精听工作台。内置原创 MIT 演练课程开箱即用，也支持导入可获取英文字幕的 YouTube 技术视频，自动切分精听片段、调用本机 Ollama 模型结合原句精讲习语与工程隐喻、AB 对比跟读与自由复述润色。
+            专为开发者与技术从业者打造的本地优先英语精听工作台。内置含离线 AI 解析的原创 MIT 演练课开箱即用，搭配 Chrome 伴侣插件在任意 YouTube 页面一键导入；底层采用 Bun 原生 SQLite 持久化、多模型 AI 独立隔离、可抢占后台预热与完整离线学习包分发。
           </span>
         </p>
 
         <div class="hero-cta">
           <a href="#quickstart" class="btn btn-primary">
-            <span data-lang="en">Quick Start Locally</span>
-            <span data-lang="zh">本地快速启动</span>
+            <span data-lang="en">Quick Start (Bun / Docker)</span>
+            <span data-lang="zh">快速启动（本地 / Docker）</span>
+          </a>
+          <a
+            href="https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl"
+            target="_blank"
+            rel="noreferrer"
+            class="btn"
+          >
+            <span data-lang="en">🧩 Chrome Companion Extension</span>
+            <span data-lang="zh">🧩 安装 Chrome 伴侣插件</span>
           </a>
           <a
             href="https://github.com/martinx/echolab"
@@ -818,10 +831,6 @@
           >
             <span data-lang="en">View Source on GitHub</span>
             <span data-lang="zh">查看 GitHub 源码</span>
-          </a>
-          <a href="#tour" class="btn">
-            <span data-lang="en">Explore Screenshots</span>
-            <span data-lang="zh">查看产品实景</span>
           </a>
         </div>
 
@@ -833,12 +842,12 @@
         <div class="window-frame">
           <div class="window-chrome">
             <div class="window-dots"><span></span><span></span><span></span></div>
-            <div class="window-url">localhost:5175 — EchoLab Tech Listening &amp; Shadowing Studio</div>
+            <div class="window-url">localhost:5175 — EchoLab · Dario Amodei (TIME 2026) · SQLite Multi-Model AI</div>
             <div style="width: 44px;"></div>
           </div>
           <img
             src="./assets/ai-deep-dive.png"
-            alt="EchoLab three-column studio with local LLM AI deep-dive and auto-mined idioms"
+            alt="EchoLab three-column studio featuring Dario Amodei TIME interview with local qwen3.5:9b AI deep-dive and SQLite background preloader"
           />
         </div>
       </div>
@@ -1016,99 +1025,182 @@
 
         <div class="grid-4">
           <div class="card">
-            <div class="card-icon">🎬</div>
+            <div class="card-icon">🧩</div>
             <h3>
-              <span data-lang="en">1-Input YouTube Auto-Import</span>
-              <span data-lang="zh">一键粘贴链接自动导入</span>
+              <span data-lang="en">Chrome Companion Extension</span>
+              <span data-lang="zh">Chrome 伴侣插件一键直传</span>
             </h3>
             <p>
-              <span data-lang="en">Paste any URL or 11-char ID to fetch metadata, English subtitles, accent/topic tags, slices, and idioms automatically—plus manual .vtt/.srt fallback.</span>
-              <span data-lang="zh">只需 YouTube 链接或 11 位 ID，自动拉取元数据、英文字幕、口音与主题标签并建立索引；同时支持手动粘贴/上传 .vtt/.srt。</span>
+              <span data-lang="en">1-click import metadata, chapters &amp; millisecond English captions directly from your logged-in YouTube tab—zero cookies.txt, zero yt-dlp, zero OS disk permissions.</span>
+              <span data-lang="zh">在任意已登录的 YouTube 页面点一下插件图标 1 秒入库，免 cookies.txt、免 yt-dlp、免系统磁盘授权，同时支持服务端一键下载 .zip 离线安装。</span>
             </p>
           </div>
 
           <div class="card">
-            <div class="card-icon">⏱️</div>
+            <div class="card-icon purple">🗄️</div>
             <h3>
-              <span data-lang="en">Live Configurable Slicing</span>
-              <span data-lang="zh">实时可调切分时长</span>
+              <span data-lang="en">SQLite Multi-Model Isolation</span>
+              <span data-lang="zh">SQLite 多模型独立隔离</span>
             </h3>
             <p>
-              <span data-lang="en">Adjust slice duration from 0.5 to 30 minutes in Settings and re-slice any loaded video instantaneously while keeping your active sentence in view.</span>
-              <span data-lang="zh">在设置中自由配置 0.5–30 分钟切分长度，当前已打开的视频瞬间重新切分并保持定位，无需重新导入。</span>
+              <span data-lang="en">Powered by Bun native SQLite. AI analyses are partitioned by model + language + slice duration—switch freely between qwen3.5:9b and gemma3:12b without losing prior runs.</span>
+              <span data-lang="zh">内置 Bun 原生 SQLite 引擎，AI 解析按「模型 + 语言 + 切分时长」分区存储，切换模型互不覆盖，切回原模型秒速恢复。</span>
             </p>
           </div>
 
           <div class="card">
-            <div class="card-icon purple">🤖</div>
+            <div class="card-icon purple">⚡</div>
             <h3>
-              <span data-lang="en">5-Tab Inspector &amp; AI Deep-Dive</span>
-              <span data-lang="zh">5-Tab 解析与 AI 原句精讲</span>
+              <span data-lang="en">Preemptible Background Preload</span>
+              <span data-lang="zh">可抢占后台预热 + 整句自动精讲</span>
             </h3>
             <p>
-              <span data-lang="en">Contexts, Local AI Deep-Dive (metaphor bridge + native alternatives), Multi-POS Meanings, Idioms &amp; Collocations, and Pronunciation/Linking tips.</span>
-              <span data-lang="zh">语境直跳、AI 精讲（画面联想 + 地道替换句）、全词性释义、习语语块与近反义词、音标连读提示与外部词典一站搞定。</span>
+              <span data-lang="en">Asynchronously preheats slice idioms, lead sentences, and top terms with single-slot GPU preemption &amp; SSE streaming—zero extra clicks in Sentence Spotlight.</span>
+              <span data-lang="zh">看视频时后台静默预热地道表达、首句拆解与高频词，单槽位 GPU 抢占保证前台点击零等待，右侧「本句速览」自动秒开整句拆解。</span>
             </p>
           </div>
 
           <div class="card">
-            <div class="card-icon purple">✨</div>
+            <div class="card-icon">📦</div>
             <h3>
-              <span data-lang="en">Auto Hidden Idiom Mining</span>
-              <span data-lang="zh">空白切分自动 AI 挖习语</span>
+              <span data-lang="en">Shareable Offline Course Packs</span>
+              <span data-lang="zh">完整离线学习包分发</span>
             </h3>
             <p>
-              <span data-lang="en">Sparse slices automatically trigger local LLM scanning to surface idioms, phrasal verbs, and tech slang missed by static regex lexicons.</span>
-              <span data-lang="zh">切入静态命中较少的片段时，本机模型自动扫出母语者随口带过的隐蔽习语与工程黑话，缓存后秒开。</span>
+              <span data-lang="en">Export 100%-completed videos as single .echolab-pack.json bundles containing full transcripts + multi-model AI analyses for zero-GPU / offline learners.</span>
+              <span data-lang="zh">全片生成完毕后可在视频库一键导出 .echolab-pack.json（防半成品导出），无显卡或离线环境一键导入即可查看全部 AI 精讲。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon green">🔊</div>
+            <h3>
+              <span data-lang="en">Hybrid Human + Neural TTS Daemon</span>
+              <span data-lang="zh">真人词典发音 + 常驻神经语音引擎</span>
+            </h3>
+            <p>
+              <span data-lang="en">Real human dictionary audio for words, persistent async Edge-TTS daemon (&lt;1s zero cold-start) for sentences, plus self-hosted Kokoro &amp; browser fallbacks.</span>
+              <span data-lang="zh">单词优先播放词典真人音频，长句由常驻异步 Edge-TTS 守护进程 1 秒内出声（消除冷启动），同时支持自建 Kokoro 与浏览器语音回退。</span>
             </p>
           </div>
 
           <div class="card">
             <div class="card-icon green">🎙️</div>
             <h3>
-              <span data-lang="en">A/B Shadowing &amp; Diff</span>
-              <span data-lang="zh">跟读录音与 AB 对比</span>
+              <span data-lang="en">A/B Shadowing &amp; Free-Retell AI</span>
+              <span data-lang="zh">AB 跟读对比 + 自由复述润色</span>
             </h3>
             <p>
-              <span data-lang="en">Press V to record, compare Original → Your Voice back-to-back with configurable pause gap, and view word-level Web Speech clarity diff.</span>
-              <span data-lang="zh">按 V 一键录音，支持原声→自录自动衔接对比与逐词识别 Diff，精准定位吞音、漏词和重音偏差。</span>
-            </p>
-          </div>
-
-          <div class="card">
-            <div class="card-icon green">🗣️</div>
-            <h3>
-              <span data-lang="en">Free-Retell AI Speaking Coach</span>
-              <span data-lang="zh">自由复述 AI 工程师润色</span>
-            </h3>
-            <p>
-              <span data-lang="en">Summarize a slice in your own words; get naturalness scoring, stiff-phrasing fixes, and a Native Engineer Rewrite with one-click TTS playback.</span>
-              <span data-lang="zh">用自己的英语口述总结当前段落，本机模型诊断中式表达并给出保留原意的 Native Rewrite 供你二次跟读。</span>
+              <span data-lang="en">Press V to shadow back-to-back with Original → Your Voice A/B playback, or freely retell a slice for AI naturalness scoring &amp; Native Engineer Rewrite.</span>
+              <span data-lang="zh">按 V 录音做原声/自录 AB 对比与逐词 Diff；切换到「自由复述 AI」用英语口述要点，由本机模型诊断中式表达并给出母语改写。</span>
             </p>
           </div>
 
           <div class="card">
             <div class="card-icon amber">🃏</div>
             <h3>
-              <span data-lang="en">Context-Cloze SRS Flashcards</span>
-              <span data-lang="zh">语境挖空 SRS 闪卡复习</span>
+              <span data-lang="en">Smart Library &amp; SRS Flashcards</span>
+              <span data-lang="zh">智能视频库 + 语境挖空闪卡</span>
             </h3>
             <p>
-              <span data-lang="en">Unlimited custom wordbook groups with color tags. Review cards hide the target term inside the exact podcast sentence with one-click audio replay.</span>
-              <span data-lang="zh">词本分类完全自定义不限数量；闪卡复习直接在原视频真实语境中挖空回听原声，按艾宾浩斯间隔调度复习。</span>
+              <span data-lang="en">⌘K library with dynamic single-row accent/topic filters, 2-way import wizard, customizable wordbook groups, and context-cloze SRS flashcards linked to exact audio.</span>
+              <span data-lang="zh">⌘K 视频库支持最新+高频单行筛选与双方案引导导入；无限自定义词本分类，原声语境挖空闪卡按间隔重复巩固。</span>
             </p>
           </div>
 
           <div class="card">
             <div class="card-icon amber">🔒</div>
             <h3>
-              <span data-lang="en">Local-First &amp; Transparent Data Flow</span>
-              <span data-lang="zh">本地优先与透明数据边界</span>
+              <span data-lang="en">Local-First &amp; Transparent Privacy</span>
+              <span data-lang="zh">本地优先与透明隐私边界</span>
             </h3>
             <p>
-              <span data-lang="en">Local-first learning. Your study data stays on your device, and exported backups automatically strip API keys. Optional online services (YouTube, dictionary API, Microsoft Edge TTS) are clearly identified and can be disabled via Strict Local Mode.</span>
-              <span data-lang="zh">学习数据、词本、进度与 AI 缓存留在你本机，备份导出自动剔除 API Key。YouTube 播放、在线词典与 Edge 神经语音等可选联网服务清晰透明，并支持在设置中一键开启「严格本地模式」。</span>
+              <span data-lang="en">Study data &amp; SQLite DB stay on your device; backups automatically strip API keys &amp; credentials. Optional online services are clearly identified and toggleable via Strict Local Mode.</span>
+              <span data-lang="zh">词本、进度与 SQLite 数据全留本机，备份自动脱敏剔除 API Key；可选联网服务透明标注，支持一键开启「严格本地模式」。</span>
             </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Companion Extension Spotlight -->
+    <section id="extension">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">
+            <span data-lang="en">Browser Companion</span>
+            <span data-lang="zh">浏览器伴侣插件</span>
+          </span>
+          <h2>
+            <span data-lang="en">1-Click Send Any YouTube Video Directly from Your Browser</span>
+            <span data-lang="zh">刷 YouTube 看到好视频，点一下图标 1 秒送进 EchoLab</span>
+          </h2>
+          <p class="section-desc">
+            <span data-lang="en">
+              Works on Chrome, Arc, Edge, and Brave. Reuses your already-signed-in YouTube tab to extract millisecond-accurate English captions and POST them straight to your local SQLite database—zero cookies.txt, zero yt-dlp, zero external servers.
+            </span>
+            <span data-lang="zh">
+              兼容 Chrome / Arc / Edge / Brave。直接复用你当前已登录的 YouTube 标签页提取毫秒级英文字幕并直传本机 SQLite——免导出 cookies.txt、免装 yt-dlp、零外部服务器上传。
+            </span>
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="step-num">1</div>
+            <h3>
+              <span data-lang="en">Install from Chrome Web Store</span>
+              <span data-lang="zh">Chrome 商店一键安装</span>
+            </h3>
+            <p>
+              <span data-lang="en">Add <strong>EchoLab Companion</strong> directly from the Chrome Web Store, or click “Download .zip” inside EchoLab’s import wizard for offline / Docker setups.</span>
+              <span data-lang="zh">从 Chrome Web Store 直接安装 <strong>EchoLab Companion</strong>（审核中），也可在 EchoLab 导入向导里直接点「下载插件包 (.zip)」离线加载。</span>
+            </p>
+            <div style="margin-top: 12px;">
+              <a
+                class="btn btn-primary"
+                href="https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl"
+                target="_blank"
+                rel="noreferrer"
+                style="padding: 8px 14px; font-size: 13px;"
+              >
+                <span data-lang="en">Open Chrome Web Store ↗</span>
+                <span data-lang="zh">打开 Chrome 商店页 ↗</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="step-num">2</div>
+            <h3>
+              <span data-lang="en">Click Icon on Any YouTube Video</span>
+              <span data-lang="zh">在任意 YouTube 页面点图标</span>
+            </h3>
+            <p>
+              <span data-lang="en">Automatically extracts title, channel, description chapters, and clean English captions (decoding HTML entities &amp; speaker chevrons) into your local EchoLab studio.</span>
+              <span data-lang="zh">自动提取标题、频道、章节时间轴与清洗后的毫秒级英文字幕，直连本机 <code>127.0.0.1:5175</code>，无需代理命令行折腾。</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="step-num">3</div>
+            <h3>
+              <span data-lang="en">Auto-Open &amp; Start Preheating</span>
+              <span data-lang="zh">自动跳转并后台预热 AI</span>
+            </h3>
+            <p>
+              <span data-lang="en">EchoLab opens straight to the newly imported video, highlights idioms, and quietly preheats local AI explanations in SQLite while you listen.</span>
+              <span data-lang="zh">自动切换到刚导入的视频页面，高亮地道表达并在左侧底部静默用本机 Ollama 预热精讲。</span>
+            </p>
+            <div style="margin-top: 12px;">
+              <a
+                href="./extension-privacy.html"
+                style="color: var(--accent); font-size: 13px; text-decoration: none;"
+              >
+                <span data-lang="en">Read Extension Privacy Policy →</span>
+                <span data-lang="zh">查看插件零数据收集隐私声明 →</span>
+              </a>
+            </div>
           </div>
         </div>
       </div>
@@ -1260,27 +1352,27 @@
         <div class="grid-2" style="margin-bottom: 28px;">
           <div class="terminal">
             <div class="terminal-head">
-              <span>1. Launch Workspace + Built-in Demo (Bun Only)</span>
+              <span>Option A · Local Bun + Native SQLite (Recommended on Desktop)</span>
               <button class="copy-btn" type="button" data-copy-target="qsCode1">Copy</button>
             </div>
-            <pre id="qsCode1"><span class="cmt"># Clone and install with Bun (works immediately with built-in MIT Demo)</span>
+            <pre id="qsCode1"><span class="cmt"># Zero external DB — Bun built-in SQLite + built-in MIT offline Demo</span>
 <span class="cmd">git clone</span> https://github.com/martinx/echolab.git
-<span class="cmd">cd</span> echolab &amp;&amp; <span class="cmd">bun install</span>
+<span class="cmd">cd</span> echolab &amp;&amp; <span class="cmd">bun install</span> &amp;&amp; <span class="cmd">bun run dev</span>
 
-<span class="cmt"># Start local studio at http://127.0.0.1:5175 (check Settings → Health)</span>
-<span class="cmd">bun run dev</span></pre>
+<span class="cmt"># Optional: Pull local Ollama model for free private AI coaching</span>
+<span class="cmd">ollama pull</span> qwen3.5:9b</pre>
           </div>
 
           <div class="terminal">
             <div class="terminal-head">
-              <span>2. Optional Add-ons (macOS / Linux / Windows WSL)</span>
+              <span>Option B · One-Command Docker + Chrome Extension</span>
               <button class="copy-btn" type="button" data-copy-target="qsCode2">Copy</button>
             </div>
-            <pre id="qsCode2"><span class="cmt"># Optional: Local AI model via Ollama (free &amp; local)</span>
-<span class="cmd">ollama pull</span> qwen3.5:9b
+            <pre id="qsCode2"><span class="cmt"># All-in-one container (Bun + SQLite + Python + yt-dlp + edge-tts)</span>
+<span class="cmd">git clone</span> https://github.com/martinx/echolab.git
+<span class="cmd">cd</span> echolab &amp;&amp; <span class="cmd">docker compose up -d</span>
 
-<span class="cmt"># Optional: YouTube subtitle auto-import &amp; Neural TTS (or use uvx / manual .vtt paste)</span>
-<span class="cmd">brew install</span> yt-dlp   <span class="cmt"># Linux/WSL: pip install yt-dlp edge-tts</span></pre>
+<span class="cmt"># Open http://localhost:5175 &amp; install EchoLab Companion in Chrome!</span></pre>
           </div>
         </div>
 
@@ -1344,6 +1436,8 @@
         </div>
         <div class="footer-links">
           <a href="https://github.com/martinx/echolab" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl" target="_blank" rel="noreferrer">Chrome Extension</a>
+          <a href="./extension-privacy.html">Privacy Policy</a>
           <a href="https://github.com/martinx/echolab/blob/main/README.md" target="_blank" rel="noreferrer">README (EN)</a>
           <a href="https://github.com/martinx/echolab/blob/main/README.zh-CN.md" target="_blank" rel="noreferrer">中文文档</a>
           <a href="https://github.com/martinx/echolab/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a>
@@ -1355,35 +1449,35 @@
       const SHOTS = {
         ai: {
           src: './assets/ai-deep-dive.png',
-          url: 'localhost:5175 — AI Deep-Dive (qwen3.5:9b · Cached)',
-          titleEn: 'Local LLM Contextual Deep-Dive + Auto-Mined Slice Idioms',
-          descEn: 'Auto-discovers hidden idioms (✦ emotional rollercoaster, existential threat) and explains any term inside its exact sentence using local qwen3.5:9b—cached for 0ms repeat lookup.',
-          titleZh: '本机大模型原句精讲 + 稀疏切分自动 AI 挖习语',
-          descZh: '自动挖掘本段隐藏习语（✦ emotional rollercoaster、existential threat），右侧由本机 qwen3.5:9b 结合原句输出地道语义与画面联想桥梁，本地缓存下次秒开。',
+          url: 'localhost:5175 — Dario Amodei (TIME 2026) · Local AI Deep-Dive (qwen3.5:9b)',
+          titleEn: 'Local LLM Contextual Deep-Dive + SQLite Multi-Model Isolation',
+          descEn: 'Featuring Dario Amodei’s TIME 2026 interview: auto-mines slice idioms (✦ holdover from, up to [someone], aren’t ideal), explains each term in context with qwen3.5:9b, and tracks SQLite preload progress in the left sidebar footer.',
+          titleZh: '本机大模型原句精讲 + SQLite 多模型后台预热',
+          descZh: '以 Dario Amodei（TIME 2026）访谈为例：自动提取本段地道表达（✦ holdover from、up to [someone] 等），右侧本机 qwen3.5:9b 结合原句给出画面联想桥梁与语境义，左下角实时追踪 SQLite 预热进度。',
         },
         studio: {
           src: './assets/studio-overview.png',
-          url: 'localhost:5175 — 3-Column Active Listening & Shadowing Studio',
-          titleEn: '3-Column Studio with Click-Any-Word Chips & Full-Video Contexts',
-          descEn: 'Navigate configurable study slices on the left, drill sentences with blind mask (M) and click-any-word chips in the center, and jump across all occurrences on the right.',
-          titleZh: '三栏精听跟读工作台 + 点词一键入本',
-          descZh: '左侧按配置分钟数浏览切分与习语库，中间支持盲听遮罩、离散倍速与点词一键入本，右侧全高展示全片语境直跳原声。',
+          url: 'localhost:5175 — Dario Amodei (TIME 2026) · Auto-Loaded Sentence Spotlight',
+          titleEn: '3-Column Studio with Click-Any-Word Chips & Auto-Loaded Sentence Spotlight',
+          descEn: 'Full 16:9 YouTube player, blind-listening mask (M), discrete speeds, click-any-word chips, and automatic 0ms Sentence Spotlight breakdown (paraphrase, syntax chunks, and connected-speech traps) on the right.',
+          titleZh: '三栏精听工作台 + 右侧「本句速览」自动整句拆解',
+          descZh: '完整 16:9 居中播放、盲听遮罩与点词一键入本；右侧「跟随字幕」自动 0ms 加载已预热的整句意译、意群主干与连读弱读提醒，无需额外点击。',
         },
         library: {
           src: './assets/video-library.png',
-          url: 'localhost:5175 — ⌘K Video Library & 1-Click YouTube Import',
-          titleEn: '⌘K Video Library with Accent/Topic Filters & Progress Bars',
-          descEn: 'Switch podcasts instantly with keyboard navigation (↑↓ + Enter), filter by US/Indian/UK accents and engineering topics, or import any new YouTube video with a single URL/ID.',
-          titleZh: '⌘K 视频素材库：口音/主题筛选 + 一键导入新视频',
-          descZh: '随时按 ⌘K 唤起，支持键盘上下选择秒切视频、按口音与技术主题筛选进度，点击右上角即可粘贴任意 YouTube 链接一键导入。',
+          url: 'localhost:5175 — ⌘K Smart Video Library · Offline Pack Export & Import',
+          titleEn: '⌘K Video Library with Dynamic Single-Row Filters & Complete Offline Packs',
+          descEn: 'Switch videos via keyboard (↑↓ + Enter), filter with auto-packed recent + most-used single-row accent/topic pills, import via Chrome Companion Extension, and export 100%-completed .echolab-pack.json course packs.',
+          titleZh: '⌘K 智能视频素材库：单行自适应筛选 + 完整离线包导入导出',
+          descZh: '按最新+高频自动占满单行口音/主题筛选，超出部分折叠在 +N 按钮；支持导入/导出完整 .echolab-pack.json 离线学习包（未全片生成完毕自动防误导出）。',
         },
         settings: {
           src: './assets/settings-ai.png',
-          url: 'localhost:5175 — Global Settings · Local Ollama & OpenAI-Compatible API',
-          titleEn: 'One-Click Local Ollama Detection, Bilingual/English-Only Toggle & Cloud Fallback',
-          descEn: 'Auto-detects installed local Ollama chat models (filtering out embedding models), switches between Bilingual and English-Only coaching, and supports any OpenAI-compatible endpoint.',
-          titleZh: '全局设置：一键检测本机 Ollama 模型与讲解语言模式',
-          descZh: '自动识别本机已装对话模型（过滤向量模型）、一键切换中英双语/纯英文直觉模式、自定义切分分钟数与词本分类，也支持随时切云端 API。',
+          url: 'localhost:5175 — Global Settings · Local Ollama, Auto Preload & Cloud API',
+          titleEn: 'Local Ollama Auto-Detection, Preemptible Preload Window & Bilingual/English-Only Mode',
+          descEn: 'Configure local Ollama or OpenAI-compatible endpoints, tune background preload sliding windows, switch between Bilingual and English-Only thinking modes, and run live environment diagnostics.',
+          titleZh: '全局设置：本机 Ollama 检测、后台滑动预热与双语/纯英模式',
+          descZh: '一键检测本机 Ollama 对话模型、配置后台异步预热窗口、切换中英双语/纯英文直觉模式与严格本地隐私模式，也支持随时切云端 API。',
         },
       };
 

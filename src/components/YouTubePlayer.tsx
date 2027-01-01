@@ -38,6 +38,8 @@ declare global {
       Player: new (
         el: HTMLElement,
         opts: {
+          width?: string | number
+          height?: string | number
           videoId: string
           playerVars?: Record<string, number | string>
           events?: {
@@ -139,6 +141,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       containerRef.current.appendChild(mount)
 
       playerRef.current = new window.YT.Player(mount, {
+        width: '100%',
+        height: '100%',
         videoId,
         playerVars: {
           rel: 0,

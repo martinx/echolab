@@ -1,15 +1,16 @@
 # EchoLab — 本地优先的英语精听与跟读 AI 工作台
 
-[English](./README.md) | [简体中文](./README.zh-CN.md) | **[产品主页 Landing Page](https://martinx.github.io/echolab/)**
+[English](./README.md) | [简体中文](./README.zh-CN.md) | **[产品主页 Landing Page](https://martinx.github.io/echolab/)** | **[Chrome 伴侣插件](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Bun](https://img.shields.io/badge/Runtime-Bun-black.svg)](https://bun.sh)
-[![React 19](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev)
+[![Bun](https://img.shields.io/badge/Runtime-Bun%20%2B%20SQLite-black.svg)](https://bun.sh)
+[![Chrome Extension](https://img.shields.io/badge/Chrome%20Extension-EchoLab%20Companion-4285F4.svg)](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl)
+[![Docker](https://img.shields.io/badge/Docker-Compose%20Ready-2496ED.svg)](./docker-compose.yml)
 [![Ollama Compatible](https://img.shields.io/badge/Local%20LLM-Ollama%20%2F%20OpenAI--Compat-7c3aed.svg)](https://ollama.com)
 
-**EchoLab** 是一款完全本地运行的英语精听、习语积累与口语跟读工作台，专为开发者与技术从业者打造：支持直接导入 YouTube 技术播客与工程演讲，结合 **本机 Ollama 大模型**（或任意 OpenAI 兼容 API），把“听不懂连读、背不住习语、说不出地道表达”拆解成高效闭环。
+**EchoLab** 是一款完全本地优先的英语精听、习语积累与口语跟读工作台，专为开发者与技术从业者打造：通过 **Chrome 伴侣插件** 一键导入 YouTube 技术访谈与工程演讲，底层采用 **Bun 原生 SQLite** 持久化，结合 **本机 Ollama 大模型**（或任意 OpenAI 兼容 API），把“听不懂连读、背不住习语、说不出地道表达”拆解成高效闭环。
 
-![EchoLab 本机 AI 原句精讲与自动挖习语](./docs/assets/ai-deep-dive.png)
+![EchoLab 三栏工作台 · Dario Amodei TIME 访谈与本机 qwen3.5:9b 原句精讲](./docs/assets/ai-deep-dive.png)
 
 <details>
 <summary>展开查看更多实景截图（三栏工作台、⌘K 视频库、本机 Ollama 设置）</summary>
@@ -26,28 +27,21 @@
 
 ## 核心功能
 
-- **一键导入 YouTube 视频（`⌘K` 视频素材库）**
-  - 只需粘贴 YouTube 链接或 11 位视频 ID，自动拉取标题/演讲者/英文字幕、识别口音与技术标签、按设定时长切分并索引高频习语。
-  - 同时支持手动粘贴或上传 `.vtt` / `.srt` / `[MM:SS]` 字幕作为离线兜底。
-- **实时可调精听切分时长**
-  - 在「设置」中自由调整切分分钟数（`0.5`–`30` 分钟，默认 `2` 分钟），立即对当前视频实时重新切分，无需重新导入。
-- **专为精听打磨的播放控制**
-  - 严格对齐 YouTube 原生离散倍速（`0.5x / 0.75x / 1.0x / 1.25x / 1.5x`）、单句循环（`L`）、盲听字幕模糊遮罩（`M`）与单句偷看、整段连播。
+- **Chrome / Arc / Edge 伴侣插件 + 智能双方案导入（`⌘K` 视频素材库）**
+  - 安装 [**EchoLab Companion 插件**](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl)（或在 EchoLab 导入向导里直接点 **「下载插件包 (.zip)」** 离线加载），在任意已登录的 YouTube 页面点一下图标即可 1 秒把标题、章节与毫秒级英文字幕送进本地 SQLite——**免 `cookies.txt`、免 `yt-dlp`、免系统磁盘授权**。
+  - 同时支持粘贴链接/ID 自动抓取、YouTube 原生「显示转录稿」2 行格式直接复制粘贴、`.vtt/.srt` 上传，自动清洗 `&gt;&gt;` 等 HTML 转义字符。
+- **Bun 原生 SQLite 持久化 + 多模型 AI 独立隔离 + 完整离线学习包**
+  - 所有视频与 AI 解析按 **`模型 + 语言模式 + 切分时长`** 分区存储在 **`data/echolab.db`**，在 `qwen3.5:9b`、`gemma3:12b` 与云端 API 之间切换互不覆盖。
+  - 全片生成完毕后可在视频素材库一键导出单个 **`.echolab-pack.json`** 离线学习包（未全片生成完毕自动禁止导出，杜绝半成品），无 GPU 或离线环境一键导入即可直接学习。
+- **可抢占后台预热 + 右侧「本句速览」自动整句精讲**
+  - 左侧栏底部常驻紧凑型 AI 本地包进度卡，实时追踪已落库段数、词数与当前预热步骤；服务端单槽位 GPU 抢占 + 流式中断 + `num_predict` 上限保证前台点击永不排队卡顿。
+  - 右侧「跟随字幕」模式下自动 0ms 展示已预热整句拆解（意译 / 意群主干 / 连读陷阱），未预热句停顿自动流式补齐，免重复点击。
+- **真人词典发音 + 常驻异步 Edge-TTS 神经语音引擎**
+  - 单词优先播放词典真人音频，长句由常驻异步 `edge-tts` 守护进程 1 秒内出声（消除冷启动），并支持自建 Kokoro 与浏览器语音回退。
 - **点词一键入本 + 5-Tab 深度语义面板**
-  - 点击当前句下方任意单词按钮（或在字幕中划选多词短语），自动关联全片出现语境并加入自定义词本分类。
-  - **5 个深度学习 Tab**：
-    1. **语境**：全片所有出现句高亮展示，点击直跳对应秒数原声。
-    2. **AI 精讲**：本机 Ollama / 云端模型结合**当前原句与上下文**精讲该词——包含地道语境义、本义→工程义画面联想桥梁、本句连读/习语顺带拆解、同场景地道替换句（本地缓存，二次查看 0ms 秒开），支持 **中英双语** 与 **纯英文直觉（English Only）** 双模式。
-    3. **释义**：全词性英英释义与原版例句朗读。
-    4. **习语**：相关高频习语、本片真实高频语块搭配、可点击跳转的近义/反义词集群。
-    5. **听辨**：美音/英音音标发音、词根词缀拆解、连读/闪音提示，以及 YouGlish / 剑桥双解 / Etymonline 一键外链。
-- **双模式口语训练：跟读 AB 对比 + 自由复述 AI 教练**
-  - **跟读 AB 对比**：按 `V` 录音，支持原声→自录自动衔接对比与逐词清晰度 Diff。
-  - **自由复述 AI 教练**：听完切分后用自己的英语复述要点，本机模型给出自然度评分、中式表达修正对照，以及保留原意的 **Native Rewrite（带一键朗读范例）**。
-- **稀疏切分自动 AI 挖掘隐藏习语**
-  - 切入静态习语较少的片段时，自动由本机模型挖掘本段隐藏习语、动词短语和口语黑话并缓存展示。
-- **自由词本分类 + 语境挖空 SRS 闪卡复习**
-  - 词本分类完全自定义不设上限，支持完整 JSON 备份与恢复；复习闪卡直接关联原视频真实原句与原声跳转。
+  - 点击当前句下方任意单词按钮（或在字幕中划选多词短语），自动关联全片语境并入本。5 个深度 Tab：**语境**、**AI 精讲（SSE 逐字流式输出）**、**释义**、**习语**、**听辨**。
+- **双模式口语训练 + 智能视频库 + 语境挖空 SRS 闪卡**
+  - **跟读 AB 对比（`V`）** + **自由复述 AI 工程师润色**；视频库支持最新+高频动态单行口音/主题筛选、两步安全删除与语境挖空原声闪卡。
 
 ---
 
@@ -83,17 +77,17 @@ docker compose up -d
 
 打开 **`http://localhost:5175`**，SQLite 数据卷与 TTS 缓存自动持久化，容器可通过 `http://host.docker.internal:11434/v1` 直连宿主机 Ollama。
 
-### Chrome / Arc / Edge 伴侣插件（`extension/`，免 `cookies.txt`、免系统权限、免 `yt-dlp`）
+### Chrome / Arc / Edge 伴侣插件（免 `cookies.txt`、免系统权限、免 `yt-dlp`）
 
-如果当前代理节点被 YouTube 要求登录验证，或希望刷 YouTube 时一键直传：
-1. 在浏览器打开 `chrome://extensions/` → 开启右上角「开发者模式」→ 点「加载已解压的扩展程序」→ 选择项目内的 `extension/` 目录；
-2. 打开任意 YouTube 视频页面，点浏览器右上角 **EchoLab** 图标 → **「一键发送到 EchoLab」**，直接用当前已登录页面的英文字幕入库 SQLite 并自动跳转开始精听。
+- **Chrome Web Store 安装**：[**EchoLab Companion (`hfelfahdalkblfcpkkgpcgoceanankjl`)**](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl) · [插件隐私声明](https://martinx.github.io/echolab/extension-privacy.html)
+- **离线 / Docker 一键下载**：在 EchoLab 导入向导直接点 **「下载插件包 (.zip)」**（由本地服务端 `GET /api/extension/download` 实时打包），解压后在 `chrome://extensions/` 加载即可。
+- 打开任意 YouTube 视频页面，点浏览器右上角 **EchoLab** 图标 → **「一键发送到 EchoLab」**，直接用当前已登录页面的英文字幕入库 SQLite 并自动跳转开始精听。
 
 ### 多模型 AI 隔离与离线学习包分发（`.echolab-pack.json`）
 
-- 所有 AI 解析（隐藏习语、词条精讲、整句拆解）按 **`模型 + 语言模式 + 切分时长`** 分区存在 SQLite 中，换模型或改切分时长不会覆盖旧模型结果，切回模型 1 瞬间恢复。
-- 默认开启 **后台可抢占异步预热**（可在「设置 → AI 模型」关闭回退手工点击），支持暂停、预热全片与重算当前配置；前台手工点击 AI 时后台自动让出 GPU。
-- 点击任意视频的 **「导出离线包」** 可打包为单个 `.echolab-pack.json`，没有 Ollama 甚至离线环境的用户一键导入即可直接查看全部预置 AI 解析。
+- 所有 AI 解析（地道表达、首句拆解、词条精讲）按 **`模型 + 语言模式 + 切分时长`** 分区存在 SQLite 中，换模型或改切分时长不会覆盖旧模型结果，切回原模型瞬间恢复。
+- 默认开启 **后台可抢占异步预热**（进度卡位于左侧栏底部，支持暂停、预热全片与重算）；服务端单槽位抢占确保前台点击 AI 时立刻让出 GPU。
+- 至少 1 套模型完成 **100% 全片生成** 后，即可在 **视频素材库（`⌘K`）** 点击 **「导出离线包」** 打包为单个 `.echolab-pack.json`（未完成全片生成的视频自动禁止导出，防止导出半成品）。
 
 ### 2. 配置本机 Ollama 模型（零费用、完全本地隐私）
 

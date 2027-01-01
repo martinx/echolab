@@ -1,15 +1,16 @@
 # EchoLab — Local-First Tech Listening & Shadowing Studio
 
-[English](./README.md) | [简体中文](./README.zh-CN.md) | **[Live Landing Page](https://martinx.github.io/echolab/)**
+[English](./README.md) | [简体中文](./README.zh-CN.md) | **[Live Landing Page](https://martinx.github.io/echolab/)** | **[Chrome Companion Extension](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Bun](https://img.shields.io/badge/Runtime-Bun-black.svg)](https://bun.sh)
-[![React 19](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev)
+[![Bun](https://img.shields.io/badge/Runtime-Bun%20%2B%20SQLite-black.svg)](https://bun.sh)
+[![Chrome Extension](https://img.shields.io/badge/Chrome%20Extension-EchoLab%20Companion-4285F4.svg)](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl)
+[![Docker](https://img.shields.io/badge/Docker-Compose%20Ready-2496ED.svg)](./docker-compose.yml)
 [![Ollama Compatible](https://img.shields.io/badge/Local%20LLM-Ollama%20%2F%20OpenAI--Compat-7c3aed.svg)](https://ollama.com)
 
-**EchoLab** is a local-first web studio designed for software engineers and technical professionals to sharpen real-world English listening, idiomatic understanding, and spoken fluency directly from YouTube tech podcasts, engineering talks, and system design videos—powered by **local LLMs (Ollama)** or any **OpenAI-compatible API**.
+**EchoLab** is a local-first web studio designed for software engineers and technical professionals to sharpen real-world English listening, idiomatic understanding, and spoken fluency directly from YouTube tech podcasts, engineering talks, and interviews—powered by **Bun native SQLite**, a **Chrome/Arc/Edge Companion Extension**, and **local LLMs (Ollama)** or any **OpenAI-compatible API**.
 
-![EchoLab Local LLM Deep-Dive & Auto-Mined Idioms](./docs/assets/ai-deep-dive.png)
+![EchoLab Studio featuring Dario Amodei TIME 2026 Interview & Local qwen3.5:9b Deep-Dive](./docs/assets/ai-deep-dive.png)
 
 <details>
 <summary>More Screenshots (3-Column Studio, ⌘K Video Library, Local Ollama Settings)</summary>
@@ -26,28 +27,24 @@
 
 ## Key Features
 
-- **1-Input YouTube Auto-Import (`⌘K` Video Library)**
-  - Paste any YouTube URL or 11-character video ID to automatically fetch metadata, download English transcripts (`yt-dlp` / official podcast transcripts), infer accent & topic tags, slice into study segments, and index idioms & phrasal verbs.
-  - Also supports manual `.vtt` / `.srt` / `[MM:SS]` paste or file upload as a zero-dependency fallback.
-- **Configurable Live Study Slicing**
-  - Configure slice duration freely (`0.5`–`30` minutes, default `2` minutes) in Settings and re-slice the currently loaded video instantaneously without re-importing.
-- **Active Listening & Shadowing Controls**
-  - YouTube native discrete speed switching (`0.5x` / `0.75x` / `1.0x` / `1.25x` / `1.5x`), single-sentence loop (`L`), blind-listening subtitle blur mask (`M`) with per-sentence peek, and full-slice playback.
+- **Chrome / Arc / Edge Companion Extension + 1-Input Auto-Import (`⌘K` Video Library)**
+  - Install [**EchoLab Companion**](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl) from the Chrome Web Store (or click **Download `.zip`** right inside EchoLab's import wizard via `GET /api/extension/download`) to 1-click send any logged-in YouTube video's title, chapters, and millisecond-accurate English captions straight to local SQLite—**zero `cookies.txt`, zero `yt-dlp`, zero OS disk permissions**.
+  - Also supports direct URL/ID auto-import, YouTube native 2-line "Show transcript" copy-paste, and `.vtt` / `.srt` file upload, with automatic HTML entity & speaker-chevron (`&gt;&gt;`) cleanup.
+- **Bun Native SQLite Persistence, Multi-Model AI Isolation & Complete Offline Course Packs**
+  - All videos and AI analyses (slice expressions, lead-sentence breakdowns, term deep-dives) are persisted in **`data/echolab.db`** partitioned by **`model + languageMode + sliceSeconds`**—switching between `qwen3.5:9b`, `gemma3:12b`, or cloud APIs never overwrites previous results.
+  - Export 100%-completed videos from the Video Library as single **`.echolab-pack.json`** files (partial packs are safely blocked from export) so learners without GPUs or internet can import and study offline in 1 click.
+- **Preemptible Background Preloader + Auto-Loading Sentence Spotlight**
+  - Compact left-sidebar footer card tracks live slice/word progress and preheats upcoming slices asynchronously while you listen. Server-side single-slot GPU preemption + abortable streaming (`num_predict` capped) guarantee foreground clicks never wait behind background jobs.
+  - In **Follow Subtitle (`跟随字幕`)** mode, the right-hand **Sentence Spotlight** automatically loads cached or live streaming sentence breakdowns (paraphrase, syntax chunks, connected-speech traps) with zero extra clicks.
+- **Persistent Neural Edge-TTS Daemon + Hybrid Human Dictionary Audio**
+  - Single words prefer real human dictionary audio; phrases & sentences play in `<1s` via a persistent async `edge-tts` daemon (zero cold-start), with self-hosted Kokoro TTS and browser speech fallbacks.
 - **Zero-Friction Click-Any-Word & 5-Tab Semantic Inspector**
-  - Click any word chip in the active sentence (or drag-select any multi-word phrase) to inspect full-video occurrences and automatically save to customizable wordbook groups.
-  - **5 Deep-Learning Tabs**:
-    1. **Contexts (`语境`)** — Every occurrence in the video with highlighted matches; click to jump straight to that exact second.
-    2. **AI Deep-Dive (`AI精讲`)** — Local Ollama / OpenAI-compatible LLM explains the word *inside its real sentence*: contextual meaning, literal-to-engineering metaphor bridge, connected-speech breakdown, and reusable native alternatives (cached locally for 0ms repeat lookup). Supports **Bilingual (CN/EN)** and **English-Only** thinking modes.
-    3. **Meanings (`释义`)** — Multi-part-of-speech English definitions & example sentences with TTS playback.
-    4. **Idioms & Collocations (`习语`)** — Related engineering/everyday idioms, real recurring transcript collocations, and clickable synonyms/antonyms.
-    5. **Pronunciation & Notes (`听辨`)** — US/UK phonetics, prefix/suffix morphology, connected speech tips (e.g., Flap-T linking), and quick links to YouGlish, Cambridge, and Etymonline.
-- **Dual-Mode Speaking Practice: A/B Shadowing + Free-Retell AI Coach**
-  - **Shadowing Mode**: Record your voice (`V`), compare Original → Your Voice back-to-back (`A/B`), and inspect word-level speech recognition diff.
-  - **Free-Retell AI Coach**: Summarize a slice in your own English and receive clarity scoring, stiff-phrasing fixes, and a **Native Engineer Rewrite** with one-click TTS playback.
-- **Auto AI Idiom Mining**
-  - Automatically discovers hidden idioms, phrasal verbs, and Silicon Valley slang inside sparse slices using your local LLM and caches them locally.
-- **Customizable Wordbook & Context-Cloze SRS Flashcards**
-  - Unlimited user-defined groups with color tags, JSON backup/restore, and spaced-repetition flashcards built directly from the video sentences where you met each term.
+  - Click any word chip in the active sentence (or drag-select any multi-word phrase) to inspect full-video occurrences and save to unlimited custom wordbook groups.
+  - **5 Deep-Learning Tabs**: **Contexts (`语境`)**, **AI Deep-Dive (`AI精讲`, SSE streaming)**, **Meanings (`释义`)**, **Idioms & Collocations (`习语`)**, and **Pronunciation & Notes (`听辨`)**.
+- **Dual-Mode Speaking Practice & Context-Cloze SRS Flashcards**
+  - **A/B Shadowing (`V`)**: Record and compare Original → Your Voice back-to-back with word-level speech diff.
+  - **Free-Retell AI Coach**: Summarize a slice in your own English for clarity scoring, stiff-phrasing fixes, and a **Native Engineer Rewrite** with TTS playback.
+  - **Smart Single-Row Video Library & SRS Flashcards**: Dynamic full-width single-row accent/topic filters ranked by recency + usage frequency, safe 2-step video deletion, and spaced-repetition flashcards linked directly to original video timestamps.
 
 ---
 
@@ -55,12 +52,13 @@
 
 ```mermaid
 flowchart LR
-  YT["YouTube URL / ID or .vtt/.srt"] --> Importer["Local Vite Middleware (/api/import-youtube)"]
-  Importer --> Data["Local JSON Datasets (public/data)"]
-  Data --> UI["EchoLab React + Vite Studio (localhost:5175)"]
-  UI <--> Browser["localStorage (Wordbook, SRS, Progress, AI Cache)"]
-  UI <--> Proxy["Local AI Gateway (/api/ai/models & /api/ai/chat)"]
-  Proxy <--> Ollama["Local Ollama (qwen3.5:9b / gemma3:12b) or OpenAI-Compat API"]
+  Ext["Chrome Companion Extension (hfelfahdalkblfcpkkgpcgoceanankjl)"] --> API["Bun API Server (server/index.ts)"]
+  YT["YouTube URL / ID or .vtt/.srt"] --> API
+  API <--> DB["Bun Native SQLite (data/echolab.db)"]
+  API <--> UI["EchoLab React 19 Studio (localhost:5175)"]
+  API <--> TTS["Persistent Edge-TTS Daemon / Kokoro"]
+  API <--> LLM["Local Ollama (qwen3.5:9b / gemma3:12b) or OpenAI-Compat API"]
+  DB <--> Pack[".echolab-pack.json Offline Course Packs"]
 ```
 
 ---
@@ -97,17 +95,17 @@ docker compose up -d
 
 Open **`http://localhost:5175`**. SQLite data (`echolab_data`) and TTS audio cache (`echolab_cache`) persist automatically across restarts, and the container connects to host Ollama via `http://host.docker.internal:11434/v1`.
 
-### Chrome / Arc / Edge Companion Extension (`extension/`, Zero `cookies.txt` & Zero `yt-dlp`)
+### Chrome / Arc / Edge Companion Extension (Zero `cookies.txt` & Zero `yt-dlp`)
 
-If your proxy IP triggers YouTube sign-in checks or you want 1-click import while browsing YouTube:
-1. Open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked**, and choose the `extension/` folder.
-2. On any YouTube video tab, click the **EchoLab** toolbar icon → **一键发送到 EchoLab** (uses your logged-in browser tab directly — zero macOS Full Disk Access, zero `cookies.txt`, zero `yt-dlp`).
+- **Chrome Web Store**: [**EchoLab Companion (`hfelfahdalkblfcpkkgpcgoceanankjl`)**](https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl) · [Privacy Policy](https://martinx.github.io/echolab/extension-privacy.html)
+- **Offline / Docker 1-Click Download**: Click **Download `.zip`** inside EchoLab's import wizard (served directly from `GET /api/extension/download`), unzip `echolab-companion/`, and load unpacked at `chrome://extensions/`.
+- On any YouTube video tab, click the **EchoLab** toolbar icon → **一键发送到 EchoLab** to import title, chapters, and millisecond-accurate English captions straight into local SQLite.
 
 ### Offline Course Packs (`.echolab-pack.json`) & Multi-Model AI Isolation
 
-- Every video's AI analyses (slice idioms, term deep-dives, sentence breakdowns) are persisted in SQLite partitioned by **`model + languageMode + sliceSeconds`** — switching models or slice durations never overwrites earlier model results.
-- Background preloading runs at low priority while you listen (configurable in **Settings → AI Model**, auto-yields immediately when you click any manual AI action).
-- Click **Export Offline Pack** on any video to share a single `.echolab-pack.json` file; learners without Ollama or internet can import it in 1 click and read all precomputed AI deep-dives offline.
+- Every video's AI analyses (slice idioms, lead sentences, term deep-dives) are persisted in SQLite partitioned by **`model + languageMode + sliceSeconds`** — switching models or slice durations never overwrites earlier model results.
+- Background preloading runs at low priority in the left-sidebar footer card (configurable in **Settings → AI Model**, with server-side GPU preemption so manual AI clicks never stall).
+- Once at least one model finishes 100% of a video's slices, click **Export Offline Pack (`导出离线包`)** inside the **Video Library (`⌘K`)** to share a complete `.echolab-pack.json` file (partial videos are blocked from export to guarantee completeness).
 
 ### 2. Enable Local AI Coach with Ollama (Free & Private)
 
