@@ -951,12 +951,18 @@ export function SettingsModal({
 
               <div className="setting-row">
                 <div>
-                  <div className="setting-name">yt-dlp 浏览器 Cookie 来源（未填 cookies.txt 时使用）</div>
-                  <div className="setting-desc">Lex Fridman 播客会自动拉取官网精校字幕，无需 Cookie</div>
+                  <div className="setting-name">YouTube 登录验证自动处理</div>
+                  <div className="setting-desc">
+                    默认「自动」：优先匿名拉取，遇 YouTube 登录校验时自动复用本机已登录浏览器认证，无需手动导 cookies.txt
+                  </div>
                 </div>
                 <select
                   className="mini-select"
-                  value={settings.importCookiesBrowser}
+                  value={
+                    settings.importCookiesBrowser === 'none'
+                      ? 'auto'
+                      : settings.importCookiesBrowser
+                  }
                   onChange={(e) =>
                     update(
                       'importCookiesBrowser',
@@ -964,10 +970,12 @@ export function SettingsModal({
                     )
                   }
                 >
-                  <option value="none">不使用（默认）</option>
-                  <option value="chrome">Google Chrome</option>
-                  <option value="safari">Safari</option>
-                  <option value="edge">Microsoft Edge</option>
+                  <option value="auto">自动自愈（默认推荐）</option>
+                  <option value="chrome">优先 Google Chrome</option>
+                  <option value="safari">优先 Safari</option>
+                  <option value="edge">优先 Microsoft Edge</option>
+                  <option value="firefox">优先 Firefox</option>
+                  <option value="disabled">仅匿名（不读取浏览器登录态）</option>
                 </select>
               </div>
 

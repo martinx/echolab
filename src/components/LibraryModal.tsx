@@ -195,9 +195,9 @@ export function LibraryModal({
 
     setAutoLoading(true)
     setImportStatus(
-      `正在自动拉取视频元数据、下载英文字幕、按 ${formatSliceDurationLabel(
+      `正在自动拉取元数据、下载英文字幕（如遇登录校验将自动尝试复用本机浏览器登录态），按 ${formatSliceDurationLabel(
         settings.targetSliceSeconds
-      )} 切分片段并索引习语...`
+      )} 切分...`
     )
     try {
       const res = await fetch('/api/import-youtube', {
@@ -206,7 +206,8 @@ export function LibraryModal({
         body: JSON.stringify({
           urlOrId: ytId,
           proxy: settings.importProxy,
-          cookies: settings.importCookiesBrowser,
+          cookies:
+            settings.importCookiesBrowser === 'none' ? 'auto' : settings.importCookiesBrowser,
           cookiesFile: settings.importCookiesFile,
           sliceSec: settings.targetSliceSeconds,
           ...(settings.aiEnabled
@@ -220,7 +221,18 @@ export function LibraryModal({
       })
       const data = await res.json()
       if (!res.ok || !data.ok) {
-        setImportErr(data.error || '自动抓取字幕失败，请在右上角「设置 → 视频自动导入」配置代理或 Cookie，或展开下方手动粘贴字幕。')
+        if (data.suggestedMeta) {
+          if (data.suggestedMeta.title && !titleInput.trim()) {
+            setTitleInput(String(data.suggestedMeta.title))
+          }
+          if (data.suggestedMeta.speakers && !speakersInput.trim()) {
+            setSpeakersInput(String(data.suggestedMeta.speakers))
+          }
+        }
+        setImportErr(
+          data.error ||
+            '自动抓取字幕失败，系统已展开下方手动粘贴字幕框，粘贴字幕即可直接导入。'
+        )
         setShowManual(true)
         return
       }

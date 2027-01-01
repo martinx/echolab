@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoDictionaryLookup: true,
   quickClickAddsToWordbook: false,
   importProxy: '',
-  importCookiesBrowser: 'none',
+  importCookiesBrowser: 'auto',
   importCookiesFile: '',
   targetSliceSeconds: 120,
   aiEnabled: true,
@@ -266,6 +266,9 @@ export function loadSettings(): AppSettings {
     const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === 'object' ? parsed : {}) }
     return {
       ...merged,
+      // Auto-upgrade legacy unconfigured 'none' default to self-healing 'auto' mode
+      importCookiesBrowser:
+        merged.importCookiesBrowser === 'none' ? 'auto' : merged.importCookiesBrowser,
       defaultPlaybackRate: resolveSupportedPlaybackRate(merged.defaultPlaybackRate),
     }
   } catch {

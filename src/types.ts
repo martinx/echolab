@@ -126,7 +126,7 @@ export interface AppSettings {
   autoDictionaryLookup: boolean
   quickClickAddsToWordbook: boolean
   importProxy: string
-  importCookiesBrowser: 'none' | 'chrome' | 'safari' | 'edge'
+  importCookiesBrowser: 'auto' | 'chrome' | 'safari' | 'edge' | 'firefox' | 'disabled' | 'none'
   importCookiesFile: string
   targetSliceSeconds: number
   aiEnabled: boolean

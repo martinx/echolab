@@ -144,5 +144,38 @@ class TestMetadataRules(unittest.TestCase):
         self.assertEqual(fallback, [rules.get("defaultTag", "Podcast & Talk")])
 
 
+class TestSelfHealingYoutubeAuth(unittest.TestCase):
+    def test_auto_mode_recovers_via_browser_session_when_anonymous_hits_signin(self) -> None:
+        """Auto mode tries anonymous first and self-heals via local browser session on bot/auth gate."""
+        calls: list[tuple[str, str | None]] = []
+
+        orig_invoke = auto_import._invoke_ytdlp_once
+        orig_browsers = auto_import.detect_installed_browsers
+        orig_default_file = auto_import.find_default_cookies_file
+        try:
+            auto_import.find_default_cookies_file = lambda: None
+            auto_import.detect_installed_browsers = lambda: ["chrome", "safari"]
+
+            def fake_invoke(vid, tmpdir, proxy, js_rt, base_cmd, auth_mode, auth_value):
+                calls.append((auth_mode, auth_value))
+                if auth_mode == "anonymous":
+                    return {}, None, "ERROR: [youtube] Sign in to confirm you're not a bot."
+                if auth_mode == "browser" and auth_value == "chrome":
+                    return {"title": "Recovered Video"}, "/tmp/fake.en.vtt", ""
+                return {}, None, "unexpected"
+
+            auto_import._invoke_ytdlp_once = fake_invoke
+            with tempfile.TemporaryDirectory() as tmp:
+                info, vtt = auto_import.run_ytdlp("owfR2IAV-dk", tmp, None, "auto", None)
+
+            self.assertEqual(vtt, "/tmp/fake.en.vtt")
+            self.assertEqual(info["title"], "Recovered Video")
+            self.assertEqual(calls, [("anonymous", None), ("browser", "chrome")])
+        finally:
+            auto_import._invoke_ytdlp_once = orig_invoke
+            auto_import.detect_installed_browsers = orig_browsers
+            auto_import.find_default_cookies_file = orig_default_file
+
+
 if __name__ == "__main__":
     unittest.main()

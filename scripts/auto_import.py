@@ -408,14 +408,81 @@ def detect_js_runtime() -> str | None:
     return None
 
 
-def run_ytdlp(
-    vid: str, tmpdir: str, proxy: str | None, cookies_browser: str | None, cookies_file: str | None
-) -> tuple[dict, str | None]:
-    url = f"https://www.youtube.com/watch?v={vid}"
-    js_rt = detect_js_runtime()
+def is_auth_required_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        needle in low
+        for needle in (
+            "sign in to confirm",
+            "confirm you're not a bot",
+            "confirm you’re not a bot",
+            "login_required",
+            "use --cookies-from-browser",
+            "authentication",
+        )
+    )
 
-    ytdlp_bin = shutil.which("yt-dlp")
-    base_cmd = [ytdlp_bin] if ytdlp_bin else ["uvx", "yt-dlp"]
+
+def find_default_cookies_file() -> str | None:
+    candidates = [
+        os.path.expanduser("~/.config/echolab/youtube-cookies.txt"),
+        os.path.join(STUDIO_DIR, "youtube-cookies.txt"),
+        os.path.join(STUDIO_DIR, "cookies.txt"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p) and os.path.getsize(p) > 32:
+            return p
+    return None
+
+
+def detect_installed_browsers() -> list[str]:
+    """Detect locally installed desktop browsers whose logged-in YouTube session yt-dlp can reuse."""
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        candidates = [
+            ("chrome", os.path.join(home, "Library/Application Support/Google/Chrome")),
+            ("edge", os.path.join(home, "Library/Application Support/Microsoft Edge")),
+            ("brave", os.path.join(home, "Library/Application Support/BraveSoftware/Brave-Browser")),
+            ("firefox", os.path.join(home, "Library/Application Support/Firefox/Profiles")),
+            ("safari", os.path.join(home, "Library/Containers/com.apple.Safari/Data/Library/Cookies")),
+        ]
+    elif sys.platform.startswith("linux"):
+        candidates = [
+            ("chrome", os.path.join(home, ".config/google-chrome")),
+            ("chromium", os.path.join(home, ".config/chromium")),
+            ("brave", os.path.join(home, ".config/BraveSoftware/Brave-Browser")),
+            ("edge", os.path.join(home, ".config/microsoft-edge")),
+            ("firefox", os.path.join(home, ".mozilla/firefox")),
+        ]
+    else:
+        local = os.environ.get("LOCALAPPDATA", "")
+        roaming = os.environ.get("APPDATA", "")
+        candidates = [
+            ("chrome", os.path.join(local, "Google", "Chrome", "User Data")),
+            ("edge", os.path.join(local, "Microsoft", "Edge", "User Data")),
+            ("brave", os.path.join(local, "BraveSoftware", "Brave-Browser", "User Data")),
+            ("firefox", os.path.join(roaming, "Mozilla", "Firefox", "Profiles")),
+        ]
+    return [name for name, path in candidates if path and os.path.exists(path)]
+
+
+def _invoke_ytdlp_once(
+    vid: str,
+    tmpdir: str,
+    proxy: str | None,
+    js_rt: str | None,
+    base_cmd: list[str],
+    auth_mode: str,
+    auth_value: str | None,
+) -> tuple[dict, str | None, str]:
+    # Clean previous attempt outputs in tmpdir
+    for f in os.listdir(tmpdir):
+        try:
+            os.unlink(os.path.join(tmpdir, f))
+        except OSError:
+            pass
+
+    url = f"https://www.youtube.com/watch?v={vid}"
     cmd = [
         *base_cmd,
         "--skip-download",
@@ -430,30 +497,99 @@ def run_ytdlp(
         cmd.extend(["--js-runtimes", js_rt])
     if proxy:
         cmd.extend(["--proxy", proxy])
-    if cookies_file and os.path.exists(os.path.expanduser(cookies_file)):
-        cmd.extend(["--cookies", os.path.expanduser(cookies_file)])
-    elif cookies_browser and cookies_browser != "none":
-        cmd.extend(["--cookies-from-browser", cookies_browser])
+    if auth_mode == "cookies_file" and auth_value:
+        cmd.extend(["--cookies", auth_value])
+    elif auth_mode == "browser" and auth_value:
+        cmd.extend(["--cookies-from-browser", auth_value])
     cmd.append(url)
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     info_path = os.path.join(tmpdir, f"{vid}.info.json")
     info = {}
     if os.path.exists(info_path):
-        info = json.loads(open(info_path, encoding="utf-8").read())
+        with open(info_path, encoding="utf-8") as f:
+            info = json.load(f)
 
     vtts = sorted(
         [os.path.join(tmpdir, f) for f in os.listdir(tmpdir) if f.endswith(".vtt")],
         key=lambda p: (0 if p.endswith(".en.vtt") else 1, len(p)),
     )
     if vtts:
-        return info, vtts[0]
+        return info, vtts[0], ""
 
-    if proc.returncode != 0 and not info:
-        err_lines = [l for l in (proc.stderr or proc.stdout or "").splitlines() if "ERROR:" in l]
-        tail = err_lines[-1] if err_lines else "yt-dlp 无法获取该视频字幕"
-        raise RuntimeError(tail)
-    return info, None
+    raw_err = (proc.stderr or proc.stdout or "").strip()
+    err_lines = [l for l in raw_err.splitlines() if "ERROR:" in l]
+    tail = err_lines[-1] if err_lines else (raw_err[-240:] if raw_err else "yt-dlp 无法获取该视频字幕")
+    return info, None, tail
+
+
+def run_ytdlp(
+    vid: str, tmpdir: str, proxy: str | None, cookies_browser: str | None, cookies_file: str | None
+) -> tuple[dict, str | None]:
+    js_rt = detect_js_runtime()
+    ytdlp_bin = shutil.which("yt-dlp")
+    base_cmd = [ytdlp_bin] if ytdlp_bin else ["uvx", "yt-dlp"]
+
+    mode = (cookies_browser or "auto").strip().lower()
+    explicit_file = os.path.expanduser(cookies_file) if cookies_file else ""
+    if explicit_file and not os.path.isfile(explicit_file):
+        explicit_file = ""
+
+    attempts: list[tuple[str, str | None]] = []
+    if explicit_file:
+        attempts.append(("cookies_file", explicit_file))
+    elif mode in ("disabled", "none"):
+        attempts.append(("anonymous", None))
+    elif mode != "auto":
+        attempts.append(("browser", mode))
+        attempts.append(("anonymous", None))
+    else:
+        # Auto self-healing mode (default):
+        # 1. Reuse default local cookies file if already present
+        # 2. Try clean anonymous fetch first (zero browser access on residential IPs)
+        # 3. If YouTube requires sign-in on this IP, automatically reuse logged-in local browser session
+        default_file = find_default_cookies_file()
+        if default_file:
+            attempts.append(("cookies_file", default_file))
+        attempts.append(("anonymous", None))
+        for b in detect_installed_browsers():
+            attempts.append(("browser", b))
+
+    last_err = ""
+    last_info: dict = {}
+    auth_blocked = False
+
+    for auth_mode, auth_val in attempts:
+        try:
+            info, vtt_path, err = _invoke_ytdlp_once(
+                vid=vid,
+                tmpdir=tmpdir,
+                proxy=proxy,
+                js_rt=js_rt,
+                base_cmd=base_cmd,
+                auth_mode=auth_mode,
+                auth_value=auth_val,
+            )
+        except subprocess.TimeoutExpired:
+            last_err = f"yt-dlp ({auth_mode}) 超时"
+            continue
+
+        if vtt_path:
+            return info, vtt_path
+        if info:
+            last_info = info
+        if err:
+            last_err = err
+            if is_auth_required_error(err):
+                auth_blocked = True
+                continue
+            # If video literally has no subtitles even with valid metadata, no need to try other browsers
+            if info and not auth_blocked:
+                return info, None
+
+    if last_info and not auth_blocked:
+        return last_info, None
+    raise RuntimeError(last_err or "yt-dlp 无法获取该视频字幕")
 
 
 def build_and_save(
@@ -593,7 +729,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("url_or_id")
     parser.add_argument("--proxy", default="")
-    parser.add_argument("--cookies", default="none")
+    parser.add_argument("--cookies", default="auto")
     parser.add_argument("--cookies-file", default="")
     parser.add_argument("--slice-sec", type=int, default=120)
     parser.add_argument("--ai-base-url", default="")
@@ -603,7 +739,7 @@ def main():
 
     vid = extract_video_id(args.url_or_id)
     proxy = args.proxy.strip() or None
-    cookies_browser = args.cookies.strip() or "none"
+    cookies_browser = args.cookies.strip() or "auto"
     cookies_file = args.cookies_file.strip() or None
 
     # Fast path if already imported
@@ -676,15 +812,25 @@ def main():
             info, vtt_path = run_ytdlp(vid, tmpdir, proxy, cookies_browser, cookies_file)
         except Exception as e:
             msg = str(e)
-            if "Sign in to confirm" in msg:
+            if is_auth_required_error(msg):
                 friendly = (
-                    "YouTube 要求登录验证才能自动下载该视频字幕。解决方法（任选其一）："
-                    "① 在「⚙ 设置 → 视频自动导入」中填入你导出的 youtube-cookies.txt 路径；"
-                    "② 或展开下方「手动粘贴字幕」直接粘贴即可（30秒搞定）。"
+                    "当前网络 IP 触发了 YouTube 登录验证，系统已自动尝试复用本机浏览器登录态但仍未获得字幕权限。"
+                    "请先在 Chrome / Safari 登录 YouTube（若 macOS 弹出钥匙串授权请点「始终允许」）后重试；"
+                    "或者直接在下方已为你填好标题的「手动粘贴字幕」框中粘贴 YouTube 字幕即可（30 秒搞定）。"
                 )
             else:
-                friendly = f"自动抓取字幕失败：{msg}。可展开下方手动粘贴字幕，或在设置里配置代理 / cookies.txt。"
-            print(json.dumps({"ok": False, "error": friendly}, ensure_ascii=False))
+                friendly = f"自动抓取字幕失败：{msg}。系统已为你填好标题与频道，可直接展开下方手动粘贴字幕。"
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "needsAuth": is_auth_required_error(msg),
+                        "suggestedMeta": {"title": title, "speakers": author},
+                        "error": friendly,
+                    },
+                    ensure_ascii=False,
+                )
+            )
             sys.exit(1)
 
         if not vtt_path:
