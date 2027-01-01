@@ -7,6 +7,11 @@ import type {
   AiProfilePayload,
   AiSentenceAnalysis,
   AiTermAnalysis,
+  DialogueMode,
+  DialogueScope,
+  DialogueSession,
+  DialogueSessionSummary,
+  DialogueTurn,
   EchoLabOfflinePack,
   StudyNote,
   StudyNoteTag,
@@ -21,6 +26,7 @@ import type {
 import type {
   StorageRepository,
   UpsertAiItemInput,
+  UpsertDialogueSessionInput,
   UpsertStudyNoteInput,
   UpsertTutorThreadInput,
 } from './repository'
@@ -162,6 +168,23 @@ export class SqliteStore implements StorageRepository {
 
       CREATE INDEX IF NOT EXISTS idx_study_notes_video
         ON study_notes(video_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS dialogue_sessions (
+        id TEXT PRIMARY KEY,
+        video_id TEXT NOT NULL,
+        video_title TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'qa',
+        scope TEXT NOT NULL DEFAULT 'video',
+        slice_id TEXT,
+        model TEXT,
+        turns_json TEXT NOT NULL DEFAULT '[]',
+        summary_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_dialogue_sessions_video
+        ON dialogue_sessions(video_id, updated_at DESC);
     `)
 
     // Safe additive migration for rich source metadata (channel, publishDate, category, chapters, etc.)
@@ -988,6 +1011,124 @@ export class SqliteStore implements StorageRepository {
 
   deleteStudyNote(noteId: string): boolean {
     const res = this.db.query('DELETE FROM study_notes WHERE id = ?').run(noteId)
+    return res.changes > 0
+  }
+
+  listDialogueSessions(videoId?: string): DialogueSession[] {
+    type Row = {
+      id: string
+      video_id: string
+      video_title: string
+      mode: string
+      scope: string
+      slice_id: string | null
+      model: string | null
+      turns_json: string
+      summary_json: string | null
+      created_at: number
+      updated_at: number
+    }
+    const rows = videoId
+      ? this.db
+          .query<Row, [string]>(
+            'SELECT * FROM dialogue_sessions WHERE video_id = ? ORDER BY updated_at DESC LIMIT 50'
+          )
+          .all(videoId)
+      : this.db
+          .query<Row, []>('SELECT * FROM dialogue_sessions ORDER BY updated_at DESC LIMIT 80')
+          .all()
+
+    return rows.map((r) => {
+      let turns: DialogueTurn[] = []
+      try {
+        const parsed = JSON.parse(r.turns_json)
+        if (Array.isArray(parsed)) turns = parsed as DialogueTurn[]
+      } catch {
+        turns = []
+      }
+      let summary: DialogueSessionSummary | null = null
+      if (r.summary_json) {
+        try {
+          summary = JSON.parse(r.summary_json) as DialogueSessionSummary
+        } catch {
+          summary = null
+        }
+      }
+      return {
+        id: r.id,
+        videoId: r.video_id,
+        videoTitle: r.video_title,
+        mode: (['qa', 'free', 'debate'].includes(r.mode) ? r.mode : 'qa') as DialogueMode,
+        scope: (r.scope === 'slice' ? 'slice' : 'video') as DialogueScope,
+        ...(r.slice_id ? { sliceId: r.slice_id } : {}),
+        ...(r.model ? { model: r.model } : {}),
+        turns,
+        summary,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      }
+    })
+  }
+
+  upsertDialogueSession(input: UpsertDialogueSessionInput): DialogueSession {
+    const now = Date.now()
+    const id = input.id || `dlg_${now}_${Math.random().toString(36).slice(2, 8)}`
+    const existing = this.db
+      .query<{ created_at: number }, [string]>('SELECT created_at FROM dialogue_sessions WHERE id = ?')
+      .get(id)
+    const createdAt = existing?.created_at ?? now
+    const safeTurns = Array.isArray(input.turns) ? input.turns.slice(-60) : []
+    const summaryJson = input.summary ? JSON.stringify(input.summary) : null
+
+    this.db
+      .query(
+        `
+        INSERT INTO dialogue_sessions (
+          id, video_id, video_title, mode, scope, slice_id, model,
+          turns_json, summary_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          video_title = excluded.video_title,
+          mode = excluded.mode,
+          scope = excluded.scope,
+          slice_id = COALESCE(excluded.slice_id, dialogue_sessions.slice_id),
+          model = COALESCE(excluded.model, dialogue_sessions.model),
+          turns_json = excluded.turns_json,
+          summary_json = COALESCE(excluded.summary_json, dialogue_sessions.summary_json),
+          updated_at = excluded.updated_at
+        `
+      )
+      .run(
+        id,
+        input.videoId,
+        input.videoTitle || input.videoId,
+        input.mode || 'qa',
+        input.scope || 'video',
+        input.sliceId ?? null,
+        input.model ?? null,
+        JSON.stringify(safeTurns),
+        summaryJson,
+        createdAt,
+        now
+      )
+
+    return {
+      id,
+      videoId: input.videoId,
+      videoTitle: input.videoTitle || input.videoId,
+      mode: input.mode || 'qa',
+      scope: input.scope || 'video',
+      ...(input.sliceId ? { sliceId: input.sliceId } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      turns: safeTurns,
+      summary: input.summary ?? null,
+      createdAt,
+      updatedAt: now,
+    }
+  }
+
+  deleteDialogueSession(sessionId: string): boolean {
+    const res = this.db.query('DELETE FROM dialogue_sessions WHERE id = ?').run(sessionId)
     return res.changes > 0
   }
 

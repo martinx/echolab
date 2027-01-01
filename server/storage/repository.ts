@@ -4,6 +4,7 @@ import type {
   AiProfilePayload,
   AiSentenceAnalysis,
   AiTermAnalysis,
+  DialogueSession,
   EchoLabOfflinePack,
   StudyNote,
   TutorMessage,
@@ -59,6 +60,18 @@ export interface UpsertStudyNoteInput {
   model?: string
 }
 
+export interface UpsertDialogueSessionInput {
+  id?: string
+  videoId: string
+  videoTitle: string
+  mode: DialogueSession['mode']
+  scope: DialogueSession['scope']
+  sliceId?: string
+  model?: string
+  turns: DialogueSession['turns']
+  summary?: DialogueSession['summary']
+}
+
 /**
  * Backend-agnostic persistence contract for EchoLab.
  * Current implementation: SqliteStore (`bun:sqlite`, zero external dependencies).
@@ -86,6 +99,10 @@ export interface StorageRepository {
   listStudyNotes(videoId?: string): StudyNote[]
   upsertStudyNote(input: UpsertStudyNoteInput): StudyNote
   deleteStudyNote(noteId: string): boolean
+
+  listDialogueSessions(videoId?: string): DialogueSession[]
+  upsertDialogueSession(input: UpsertDialogueSessionInput): DialogueSession
+  deleteDialogueSession(sessionId: string): boolean
 
   exportOfflinePack(videoId: string, profileKeys?: string[]): EchoLabOfflinePack | null
   importOfflinePack(pack: EchoLabOfflinePack): VideoMeta

@@ -17,6 +17,7 @@ import {
   Layers,
   Loader2,
   MessageCircle,
+  Mic,
   Pause,
   Play,
   Plus,
@@ -34,6 +35,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
+import { DialogueStudioModal } from './components/DialogueStudioModal'
 import { FlashcardReviewModal } from './components/FlashcardReviewModal'
 import { InspectorPanel, type InspectedTerm } from './components/InspectorPanel'
 import { LibraryModal } from './components/LibraryModal'
@@ -227,6 +229,7 @@ export function App() {
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [dialogueOpen, setDialogueOpen] = useState(false)
 
   const [leftTab, setLeftTab] = useState<LeftTab>('slices')
   const [activeSliceId, setActiveSliceId] = useState<string>('')
@@ -1913,6 +1916,7 @@ export function App() {
         e.preventDefault()
         setReviewOpen(false)
         setSettingsOpen(false)
+        setDialogueOpen(false)
         setLibraryOpen((v) => !v)
         return
       }
@@ -1921,10 +1925,15 @@ export function App() {
         setLibraryOpen(false)
         setReviewOpen(false)
         setSettingsOpen(false)
+        setDialogueOpen(false)
         setTutorViewMode((cur) => (cur === 'inline' ? 'drawer' : 'inline'))
         return
       }
       if (e.key === 'Escape') {
+        if (dialogueOpen) {
+          setDialogueOpen(false)
+          return
+        }
         if (tutorViewMode !== 'inline') {
           setTutorViewMode('inline')
           return
@@ -1932,7 +1941,7 @@ export function App() {
         if (settingsOpen) setSettingsOpen(false)
         return
       }
-      if (libraryOpen || reviewOpen || settingsOpen) return
+      if (libraryOpen || reviewOpen || settingsOpen || dialogueOpen) return
 
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
@@ -1967,7 +1976,16 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [libraryOpen, reviewOpen, settingsOpen, tutorViewMode, activeSegment, playSegment, stepSegment])
+  }, [
+    libraryOpen,
+    reviewOpen,
+    settingsOpen,
+    dialogueOpen,
+    tutorViewMode,
+    activeSegment,
+    playSegment,
+    stepSegment,
+  ])
 
   // Load SQLite tutor threads for active video & all study notes
   useEffect(() => {
@@ -2574,6 +2592,19 @@ export function App() {
           >
             <Sparkles size={14} /> 问{getAiAssistantLabel(settings)}
             <span className="kbd-mini">⌘J</span>
+          </button>
+
+          <button
+            className={`btn ${dialogueOpen ? 'btn-primary' : 'btn-dialogue'}`}
+            disabled={!dataset}
+            onClick={() => {
+              playerRef.current?.pause()
+              setDialogueOpen(true)
+            }}
+            title="学完本片后与 Native 伙伴进行开放式语音/文字自由对谈，并获得实时 6 维表达诊断"
+          >
+            <Mic size={14} />
+            <span>自由对谈</span>
           </button>
 
           <button
@@ -3702,7 +3733,7 @@ export function App() {
       {dataset && (
         <SelectionAskPopover
           settings={settings}
-          disabled={libraryOpen || reviewOpen || settingsOpen}
+          disabled={libraryOpen || reviewOpen || settingsOpen || dialogueOpen}
           onAskSelection={(params) =>
             triggerTutorAsk({
               quote: params.quote,
@@ -3816,6 +3847,24 @@ export function App() {
           jumpToSegmentById(segId, videoId)
         }}
       />
+
+      {/* Native Open-Ended Dialogue & 6-Dimension Real-Time Coaching Studio */}
+      {dataset && (
+        <DialogueStudioModal
+          open={dialogueOpen}
+          dataset={dataset}
+          activeSlice={activeSlice}
+          wordbook={wordbook}
+          settings={settings}
+          onClose={() => setDialogueOpen(false)}
+          onSaveNote={handleSaveStudyNote}
+          onCreateFlashcard={handleCreateFlashcardFromTutor}
+          onOpenSettings={() => {
+            setDialogueOpen(false)
+            setSettingsOpen(true)
+          }}
+        />
+      )}
 
       {/* Panoramic System Settings Modal */}
       <SettingsModal

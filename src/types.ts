@@ -366,3 +366,85 @@ export interface StudyNote {
   createdAt: number
   updatedAt: number
 }
+
+export type DialogueMode = 'qa' | 'free' | 'debate'
+export type DialogueScope = 'video' | 'slice'
+
+export interface DialogueScores6D {
+  pronunciation: number
+  spoken: number
+  grammar: number
+  semantics: number
+  logic: number
+  accuracy: number
+  overall: number
+}
+
+export interface DialogueFixItem {
+  category: 'pronunciation' | 'spoken' | 'grammar' | 'semantics' | 'logic' | 'accuracy'
+  original: string
+  better: string
+  reason: string
+}
+
+export interface DialogueSpeechStats {
+  inputMethod: 'voice' | 'text'
+  durationSec?: number
+  wordCount: number
+  wpm?: number
+  fillerWords: string[]
+  avgConfidence?: number
+  lowConfidenceWords: string[]
+}
+
+export interface DialogueTurnCoaching {
+  scores: DialogueScores6D
+  strengths: string[]
+  pronunciationNotes: string
+  spokenNotes: string
+  grammarNotes: string
+  semanticsNotes: string
+  logicNotes: string
+  accuracyNotes: string
+  nativeUpgrade: string
+  fixes: DialogueFixItem[]
+  topAdvice: string
+  recurringIssueDetected?: string
+}
+
+export interface DialogueTurn {
+  id: string
+  role: 'assistant' | 'user'
+  contentEn: string
+  contentZh?: string
+  nextTurnHints?: string[]
+  usedTargetTerms?: string[]
+  speechStats?: DialogueSpeechStats
+  coaching?: DialogueTurnCoaching
+  model?: string
+  durationMs?: number
+  createdAt: number
+}
+
+export interface DialogueSessionSummary {
+  overallScore: number
+  strengths: string[]
+  recurringWeaknesses: string[]
+  nextStepPlan: string[]
+  model?: string
+  generatedAt: number
+}
+
+export interface DialogueSession {
+  id: string
+  videoId: string
+  videoTitle: string
+  mode: DialogueMode
+  scope: DialogueScope
+  sliceId?: string
+  model?: string
+  turns: DialogueTurn[]
+  summary?: DialogueSessionSummary | null
+  createdAt: number
+  updatedAt: number
+}

@@ -815,6 +815,105 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       expect(delNoteRes.status).toBe(200)
       expect(store.listStudyNotes('vidHttpTest1').length).toBe(0)
 
+      // 6c. Native Free Dialogue sessions persistence (/api/dialogue/sessions)
+      const saveDlgRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/dialogue/sessions', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'dlg_http_1',
+            videoId: 'vidHttpTest1',
+            videoTitle: 'HTTP API Test',
+            mode: 'free',
+            scope: 'video',
+            title: '开放互聊 · HTTP API Test',
+            turns: [
+              {
+                id: 'a1',
+                role: 'assistant',
+                contentEn: 'What stood out to you about looking under the hood?',
+                createdAt: 2000,
+              },
+              {
+                id: 'u1',
+                role: 'user',
+                contentEn: 'Looking under the hood helps teams spot bottlenecks early.',
+                createdAt: 2001,
+                usedTargetTerms: ['under the hood'],
+              },
+            ],
+          }),
+        })
+      )
+      expect(saveDlgRes.status).toBe(200)
+
+      // Update the same session with summary & verify upsert preserves ID
+      const updateDlgRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/dialogue/sessions', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'dlg_http_1',
+            videoId: 'vidHttpTest1',
+            videoTitle: 'HTTP API Test',
+            mode: 'free',
+            scope: 'video',
+            title: '开放互聊 · HTTP API Test (已复盘)',
+            turns: [
+              {
+                id: 'a1',
+                role: 'assistant',
+                contentEn: 'What stood out to you about looking under the hood?',
+                createdAt: 2000,
+              },
+              {
+                id: 'u1',
+                role: 'user',
+                contentEn: 'Looking under the hood helps teams spot bottlenecks early.',
+                createdAt: 2001,
+                usedTargetTerms: ['under the hood'],
+              },
+            ],
+            summary: {
+              overallScore: 88,
+              strengths: ['自然运用了 under the hood'],
+              recurringWeaknesses: ['可以补充具体案例'],
+              nextStepPlan: ['跟读 Native Upgrade'],
+              model: 'qwen3.5:9b',
+              generatedAt: 2002,
+            },
+          }),
+        })
+      )
+      expect(updateDlgRes.status).toBe(200)
+
+      const listDlgRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/dialogue/sessions?videoId=vidHttpTest1')
+      )
+      expect(listDlgRes.status).toBe(200)
+      const dlgJson = (await listDlgRes.json()) as {
+        ok?: boolean
+        sessions?: Array<{
+          id: string
+          title: string
+          turns: unknown[]
+          summary?: { overallScore: number }
+        }>
+      }
+      expect(dlgJson.ok).toBe(true)
+      expect(dlgJson.sessions?.length).toBe(1)
+      expect(dlgJson.sessions?.[0].id).toBe('dlg_http_1')
+      expect(dlgJson.sessions?.[0].turns.length).toBe(2)
+      expect(dlgJson.sessions?.[0].summary?.overallScore).toBe(88)
+
+      const delDlgRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/dialogue/sessions/dlg_http_1', {
+          method: 'DELETE',
+        })
+      )
+      expect(delDlgRes.status).toBe(200)
+      expect(store.listDialogueSessions('vidHttpTest1').length).toBe(0)
+
       // 7. Delete video cascades cleanly
       const delOk = await app.handleRequest(
         new Request('http://127.0.0.1/api/videos/delete', {

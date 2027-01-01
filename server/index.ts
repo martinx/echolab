@@ -6,6 +6,10 @@ import type {
   AiDiscoveredExpression,
   AiSentenceAnalysis,
   AiTermAnalysis,
+  DialogueMode,
+  DialogueScope,
+  DialogueSessionSummary,
+  DialogueTurn,
   EchoLabOfflinePack,
   StudyNoteTag,
   TutorMessage,
@@ -1633,6 +1637,48 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         if (req.method !== 'DELETE') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
         const noteId = decodeURIComponent(noteDelMatch[1])
         const deleted = store.deleteStudyNote(noteId)
+        return jsonResponse({ ok: true, deleted })
+      }
+
+      // Open-Ended Native Dialogue Sessions (SQLite)
+      if (pathname === '/api/dialogue/sessions') {
+        if (req.method === 'GET') {
+          const videoId = String(url.searchParams.get('videoId') || '').trim() || undefined
+          return jsonResponse({ ok: true, sessions: store.listDialogueSessions(videoId) })
+        }
+        if (req.method === 'PUT' || req.method === 'POST') {
+          const payload = await readJsonBody(req)
+          const videoId = String(payload.videoId || '').trim()
+          if (!videoId) return jsonResponse({ ok: false, error: '缺少 videoId' }, 400)
+          const rawMode = String(payload.mode || 'qa')
+          const mode = (['qa', 'free', 'debate'].includes(rawMode) ? rawMode : 'qa') as DialogueMode
+          const scope = (payload.scope === 'slice' ? 'slice' : 'video') as DialogueScope
+          const turns = Array.isArray(payload.turns) ? (payload.turns as DialogueTurn[]) : []
+          const summary =
+            payload.summary && typeof payload.summary === 'object'
+              ? (payload.summary as DialogueSessionSummary)
+              : null
+          const session = store.upsertDialogueSession({
+            id: typeof payload.id === 'string' ? payload.id : undefined,
+            videoId,
+            videoTitle: String(payload.videoTitle || videoId).slice(0, 180),
+            mode,
+            scope,
+            sliceId: typeof payload.sliceId === 'string' ? payload.sliceId : undefined,
+            model: typeof payload.model === 'string' ? payload.model.slice(0, 80) : undefined,
+            turns,
+            summary,
+          })
+          return jsonResponse({ ok: true, session })
+        }
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+      }
+
+      const dialogueDelMatch = pathname.match(/^\/api\/dialogue\/sessions\/([^/]+)$/)
+      if (dialogueDelMatch) {
+        if (req.method !== 'DELETE') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const sessionId = decodeURIComponent(dialogueDelMatch[1])
+        const deleted = store.deleteDialogueSession(sessionId)
         return jsonResponse({ ok: true, deleted })
       }
 
