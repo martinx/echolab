@@ -764,13 +764,18 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         try {
           const parsed = JSON.parse(result.stdout.trim()) as {
             ok?: boolean
+            needsAuth?: boolean
             meta?: VideoMeta
             dataset?: VideoDataset
             error?: string
+            extensionDir?: string
           }
           if (parsed.ok && parsed.meta && parsed.dataset) {
             const savedMeta = store.upsertVideo(parsed.meta, parsed.dataset)
             return jsonResponse({ ok: true, meta: savedMeta, dataset: parsed.dataset }, 200)
+          }
+          if (parsed.needsAuth) {
+            parsed.extensionDir = path.resolve(rootDir, 'extension')
           }
           return jsonResponse(parsed, parsed.ok ? 200 : 400)
         } catch {

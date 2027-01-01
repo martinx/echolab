@@ -5,11 +5,15 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Download,
+  ExternalLink,
   Film,
   Loader2,
   Pencil,
   Plus,
+  Puzzle,
   Search,
   Sparkles,
   Trash2,
@@ -87,6 +91,14 @@ export function LibraryModal({
   const [autoLoading, setAutoLoading] = useState(false)
   const [importErr, setImportErr] = useState<string | null>(null)
   const [importStatus, setImportStatus] = useState<string | null>(null)
+  const [authGuide, setAuthGuide] = useState<{
+    videoId: string
+    title?: string
+    speakers?: string
+    extensionDir?: string
+  } | null>(null)
+  const [copiedKey, setCopiedKey] = useState<'extUrl' | 'extPath' | null>(null)
+  const [clipboardTip, setClipboardTip] = useState<string | null>(null)
 
   // Optional manual fallback accordion
   const [showManual, setShowManual] = useState(false)
@@ -98,6 +110,8 @@ export function LibraryModal({
 
   const searchRef = useRef<HTMLInputElement | null>(null)
   const urlRef = useRef<HTMLInputElement | null>(null)
+  const subRef = useRef<HTMLTextAreaElement | null>(null)
+  const manualSubmitRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     if (open && mode === 'browse') {
@@ -184,9 +198,45 @@ export function LibraryModal({
     return n
   }
 
+  async function copyGuideText(key: 'extUrl' | 'extPath', text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(key)
+      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000)
+    } catch {
+      // Fallback: prompt user to copy manually
+      window.prompt('请复制以下内容：', text)
+    }
+  }
+
+  async function handlePasteTranscriptFromClipboard() {
+    setShowManual(true)
+    setClipboardTip(null)
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text && text.trim().length > 0) {
+        setSubInput(text)
+        setClipboardTip('已从剪贴板粘贴字幕，核对下方标题后点「解析手动字幕并入库」即可！')
+        window.setTimeout(() => {
+          manualSubmitRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }, 60)
+        return
+      }
+      setClipboardTip('剪贴板为空：请先在 YouTube 视频页复制转录稿，再回来粘贴。')
+    } catch {
+      setClipboardTip('已展开字幕框，请直接在下方框内按 ⌘V / Ctrl+V 粘贴字幕。')
+    }
+    window.setTimeout(() => {
+      subRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      subRef.current?.focus()
+    }, 60)
+  }
+
   async function handleAutoImport() {
     setImportErr(null)
     setImportStatus(null)
+    setAuthGuide(null)
+    setClipboardTip(null)
     const ytId = extractYouTubeId(urlInput)
     if (!ytId) {
       setImportErr('请输入有效的 YouTube 链接或 11 位视频 ID（例如 Ghu6Od2nCuA）。')
@@ -195,9 +245,9 @@ export function LibraryModal({
 
     setAutoLoading(true)
     setImportStatus(
-      `正在自动拉取元数据、下载英文字幕（如遇登录校验将自动尝试复用本机浏览器登录态），按 ${formatSliceDurationLabel(
+      `正在自动拉取元数据、下载英文字幕（按 ${formatSliceDurationLabel(
         settings.targetSliceSeconds
-      )} 切分...`
+      )} 切分）...`
     )
     try {
       const res = await fetch('/api/import-youtube', {
@@ -222,12 +272,21 @@ export function LibraryModal({
       const data = await res.json()
       if (!res.ok || !data.ok) {
         if (data.suggestedMeta) {
-          if (data.suggestedMeta.title && !titleInput.trim()) {
+          if (data.suggestedMeta.title) {
             setTitleInput(String(data.suggestedMeta.title))
           }
-          if (data.suggestedMeta.speakers && !speakersInput.trim()) {
+          if (data.suggestedMeta.speakers) {
             setSpeakersInput(String(data.suggestedMeta.speakers))
           }
+        }
+        if (data.needsAuth) {
+          setAuthGuide({
+            videoId: ytId,
+            title: data.suggestedMeta?.title ? String(data.suggestedMeta.title) : undefined,
+            speakers: data.suggestedMeta?.speakers ? String(data.suggestedMeta.speakers) : undefined,
+            extensionDir: typeof data.extensionDir === 'string' ? data.extensionDir : undefined,
+          })
+          return
         }
         setImportErr(
           data.error ||
@@ -239,6 +298,7 @@ export function LibraryModal({
       onAutoImportedVideo(data.meta, data.dataset)
       setUrlInput('')
       setImportStatus(null)
+      setAuthGuide(null)
       setMode('browse')
       onClose()
     } catch {
@@ -722,6 +782,117 @@ export function LibraryModal({
 
               {importStatus && autoLoading && <div className="status-info">{importStatus}</div>}
               {importErr && <div className="error-banner">{importErr}</div>}
+
+              {authGuide && (
+                <div className="auth-wizard">
+                  <div className="auth-wizard-head">
+                    <div>
+                      <strong>YouTube 要求登录后才能获取该视频字幕</strong>
+                      <div className="muted-sm" style={{ margin: '2px 0 0' }}>
+                        {authGuide.title
+                          ? `已自动识别：《${authGuide.title}》${authGuide.speakers ? ` · ${authGuide.speakers}` : ''}，任选下方一种方式即可完成导入：`
+                          : '任选下方一种方式，30 秒内即可完成导入：'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="auth-wizard-grid">
+                    <div className="wizard-card wizard-card-recommended">
+                      <div className="wizard-card-header">
+                        <span className="wizard-badge wizard-badge-primary">
+                          <Puzzle size={12} /> 推荐 · 永久一键导入
+                        </span>
+                        <strong>方案一：安装 EchoLab 浏览器伴侣插件</strong>
+                      </div>
+                      <p className="wizard-desc">
+                        直接复用你已登录的 Chrome / Arc / Edge 页面，以后逛任意 YouTube 点一下图标 1 秒入库，免 Cookie、免系统授权。
+                      </p>
+                      <ol className="wizard-steps">
+                        <li>
+                          <span>打开浏览器扩展页，并开启右上角「开发者模式」</span>
+                          <button
+                            type="button"
+                            className="wizard-inline-btn"
+                            onClick={() => void copyGuideText('extUrl', 'chrome://extensions/')}
+                          >
+                            {copiedKey === 'extUrl' ? <Check size={12} /> : <Copy size={12} />}
+                            {copiedKey === 'extUrl'
+                              ? '已复制，去地址栏粘贴回车'
+                              : '复制 chrome://extensions/'}
+                          </button>
+                        </li>
+                        <li>
+                          <span>点「加载已解压的扩展程序」，选择插件目录（macOS 弹窗内按 ⌘⇧G 粘贴路径）</span>
+                          <button
+                            type="button"
+                            className="wizard-inline-btn"
+                            onClick={() =>
+                              void copyGuideText(
+                                'extPath',
+                                authGuide.extensionDir || 'extension'
+                              )
+                            }
+                          >
+                            {copiedKey === 'extPath' ? <Check size={12} /> : <Copy size={12} />}
+                            {copiedKey === 'extPath'
+                              ? '已复制插件路径'
+                              : '复制插件目录路径'}
+                          </button>
+                        </li>
+                        <li>
+                          <span>打开下方视频页，点浏览器右上角 EchoLab 图标 →「一键发送到 EchoLab」</span>
+                          <a
+                            className="wizard-inline-btn wizard-inline-link"
+                            href={`https://www.youtube.com/watch?v=${authGuide.videoId}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <ExternalLink size={12} /> 打开该 YouTube 视频
+                          </a>
+                        </li>
+                      </ol>
+                    </div>
+
+                    <div className="wizard-card">
+                      <div className="wizard-card-header">
+                        <span className="wizard-badge">免安装 · 30 秒搞定</span>
+                        <strong>方案二：直接复制 YouTube 字幕粘贴</strong>
+                      </div>
+                      <p className="wizard-desc">
+                        标题与演讲者已自动填好，直接复制 YouTube 自带的转录稿粘贴进来，原生换行时间戳会自动解析。
+                      </p>
+                      <ol className="wizard-steps">
+                        <li>
+                          <span>点击打开这个 YouTube 视频页面</span>
+                          <a
+                            className="wizard-inline-btn wizard-inline-link"
+                            href={`https://www.youtube.com/watch?v=${authGuide.videoId}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <ExternalLink size={12} /> 打开原视频页
+                          </a>
+                        </li>
+                        <li>
+                          <span>在视频简介区点「…更多」→「显示转录稿 (Show transcript)」，按 ⌘A 全选、⌘C 复制</span>
+                        </li>
+                        <li>
+                          <span>回到这里点下方按钮，自动读取剪贴板填好字幕</span>
+                          <button
+                            type="button"
+                            className="wizard-inline-btn wizard-inline-primary"
+                            onClick={() => void handlePasteTranscriptFromClipboard()}
+                          >
+                            <ClipboardPaste size={12} /> 一键粘贴剪贴板字幕
+                          </button>
+                        </li>
+                      </ol>
+                    </div>
+                  </div>
+
+                  {clipboardTip && <div className="toast-ok">{clipboardTip}</div>}
+                </div>
+              )}
             </div>
 
             <button
@@ -800,15 +971,20 @@ export function LibraryModal({
                     </label>
                   </div>
                   <textarea
+                    ref={subRef}
                     rows={5}
-                    placeholder={'WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nToday we discuss distributed rate limiting...'}
+                    placeholder={'支持直接粘贴 YouTube 转录稿（0:00 换行格式）或 .vtt / .srt 字幕...'}
                     value={subInput}
                     onChange={(e) => setSubInput(e.target.value)}
                   />
                 </div>
 
                 <div className="modal-footer-row">
-                  <button className="btn btn-primary" onClick={handleManualSubmit}>
+                  <button
+                    ref={manualSubmitRef}
+                    className="btn btn-primary"
+                    onClick={handleManualSubmit}
+                  >
                     <Plus size={14} /> 解析手动字幕并入库
                   </button>
                 </div>

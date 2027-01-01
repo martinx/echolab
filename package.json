@@ -31,6 +31,7 @@
     "start": "bun server/index.ts",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4175",
+    "pack:extension": "bun scripts/pack_extension.ts",
     "test": "bun test"
   },
   "dependencies": {

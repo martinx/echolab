@@ -1410,6 +1410,144 @@ button {
   font-size: 12px;
 }
 
+/* Interactive 2-way YouTube Auth Import Wizard */
+.auth-wizard {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.auth-wizard-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  color: #e0f2fe;
+}
+
+.auth-wizard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .auth-wizard-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wizard-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 9px;
+  background: #131d31;
+  border: 1px solid #2b3a55;
+}
+
+.wizard-card-recommended {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.08), #131d31 55%);
+}
+
+.wizard-card-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.wizard-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.wizard-badge-primary {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.wizard-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #94a3b8;
+}
+
+.wizard-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e2e8f0;
+}
+
+.wizard-steps li {
+  display: list-item;
+}
+
+.wizard-steps li > span {
+  display: block;
+}
+
+.wizard-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid #3b4f71;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.wizard-inline-btn:hover {
+  border-color: #38bdf8;
+  background: #24344d;
+  color: #ffffff;
+}
+
+.wizard-inline-primary {
+  border-color: #0284c7;
+  background: #0284c7;
+  color: #ffffff;
+}
+
+.wizard-inline-primary:hover {
+  border-color: #0ea5e9;
+  background: #0ea5e9;
+}
+
+.wizard-inline-link {
+  color: #7dd3fc;
+}
+
 .manual-toggle-btn {
   display: inline-flex;
   align-items: center;

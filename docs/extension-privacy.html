@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EchoLab Companion Extension — Privacy Policy</title>
+    <style>
+      :root {
+        --bg: #0b1120;
+        --panel: #111827;
+        --border: #1f2937;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 40px 20px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.7;
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 32px 36px;
+      }
+      h1 { margin-top: 0; font-size: 26px; }
+      h2 { margin-top: 28px; font-size: 18px; color: #f8fafc; }
+      p, li { color: var(--muted); font-size: 15px; }
+      code {
+        background: #1e293b;
+        color: #7dd3fc;
+        padding: 2px 6px;
+        border-radius: 5px;
+        font-size: 13px;
+      }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        background: rgba(56, 189, 248, 0.14);
+        color: var(--accent);
+        margin-bottom: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="badge">EchoLab · Open Source (MIT)</div>
+      <h1>EchoLab Companion Extension — Privacy Policy</h1>
+      <p><strong>Last Updated:</strong> January 2027</p>
+      <p>
+        <strong>EchoLab Companion</strong> is a local-first, open-source browser extension for
+        <a href="https://github.com/martinx/echolab">EchoLab</a>. We do not operate any cloud backend,
+        analytics service, or telemetry server for this extension.
+      </p>
+
+      <h2>1. What Data the Extension Accesses</h2>
+      <ul>
+        <li>
+          <strong>Active YouTube Video Page Only (on explicit click):</strong> When you click the
+          extension icon on a <code>https://www.youtube.com/watch</code> page and trigger import,
+          the extension reads only that video's public metadata (title, channel, chapters) and
+          English caption track from the active tab.
+        </li>
+        <li>
+          <strong>Local Settings (<code>chrome.storage.local</code>):</strong> Stores only the local
+          EchoLab server URL you configure (default: <code>http://127.0.0.1:5175</code>).
+        </li>
+      </ul>
+
+      <h2>2. Where Data Is Sent</h2>
+      <ul>
+        <li>
+          Extracted metadata and captions are sent <strong>exclusively to your own local EchoLab
+          instance</strong> (<code>http://127.0.0.1</code> or <code>http://localhost</code>).
+        </li>
+        <li>
+          No browsing history, cookies, authentication tokens, personal identifiers, or watch
+          activity are ever transmitted to any third-party or developer-controlled server.
+        </li>
+      </ul>
+
+      <h2>3. Permissions Explained</h2>
+      <ul>
+        <li><code>activeTab</code> &amp; <code>scripting</code>: Read caption data from the currently open YouTube tab only when you click the button.</li>
+        <li><code>storage</code>: Remember your local EchoLab port/URL preference.</li>
+        <li><code>host_permissions</code> (<code>youtube.com</code>, <code>127.0.0.1</code>, <code>localhost</code>): Fetch the caption track on the active YouTube tab and send it to your local EchoLab API.</li>
+      </ul>
+
+      <h2>4. Open Source &amp; Contact</h2>
+      <p>
+        Full source code is auditable under the MIT License at
+        <a href="https://github.com/martinx/echolab/tree/main/extension">github.com/martinx/echolab</a>.
+        For questions or issues, please open an issue on GitHub.
+      </p>
+    </main>
+  </body>
+</html>
