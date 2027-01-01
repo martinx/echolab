@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Bot,
+  CircleStop,
   Download,
   Film,
+  Hand,
   Headphones,
   Loader2,
   Mic,
@@ -708,39 +710,45 @@ export function RecorderPanel({
             <div className="dub-option-toggles">
               <button
                 type="button"
-                className={`dub-chip-toggle ${countdownEnabled ? 'active' : ''}`}
+                className={`dub-icon-toggle ${countdownEnabled ? 'active' : ''}`}
                 disabled={recording || countdown !== null}
                 onClick={() => setCountdownEnabled((v) => !v)}
-                title="开录前在视频上显示 3-2-1 倒计时"
+                aria-label="3-2-1 录制倒计时"
+                title={
+                  countdownEnabled
+                    ? '3-2-1 倒计时：已开启（开录前在视频中央显示 3-2-1，点击关闭）'
+                    : '3-2-1 倒计时：已关闭（点击开启开录倒计时）'
+                }
               >
-                <Timer size={11} /> 3-2-1
+                <Timer size={13} />
               </button>
               <button
                 type="button"
-                className={`dub-chip-toggle ${headphoneOriginalAudio ? 'active' : ''}`}
+                className={`dub-icon-toggle ${headphoneOriginalAudio ? 'active' : ''}`}
                 disabled={recording || countdown !== null}
                 onClick={() => setHeadphoneOriginalAudio((v) => !v)}
+                aria-label={headphoneOriginalAudio ? '轻声原声模式' : '静音配音模式'}
                 title={
                   headphoneOriginalAudio
-                    ? '当前：戴耳机保留 30% 轻声原声同声跟读（点击切回静音纯配音）'
-                    : '当前：录制时视频自动静音防止串音（戴耳机时可点此保留 30% 轻声原声）'
+                    ? '轻声原声模式：戴耳机保留 30% 原声同声跟读（点击切回静音配音）'
+                    : '静音配音模式：录制时视频自动静音防串音（戴耳机时可点此切为 30% 轻声原声）'
                 }
               >
-                {headphoneOriginalAudio ? <Headphones size={11} /> : <VolumeX size={11} />}
-                {headphoneOriginalAudio ? '轻声原声' : '静音配音'}
+                {headphoneOriginalAudio ? <Headphones size={13} /> : <VolumeX size={13} />}
               </button>
               <button
                 type="button"
-                className={`dub-chip-toggle ${autoStopAtEnd ? 'active' : ''}`}
+                className={`dub-icon-toggle ${autoStopAtEnd ? 'active' : ''}`}
                 disabled={recording || countdown !== null}
                 onClick={() => setAutoStopAtEnd((v) => !v)}
+                aria-label={autoStopAtEnd ? '句尾自动停录' : '手动按 V 停录'}
                 title={
                   autoStopAtEnd
-                    ? '当前：到句尾自动停录（含 0.5s 尾音保护）；点此切为手动按 V 停录（视频句尾定格等你把最后几个词说完）'
-                    : '当前：手动停录模式（视频到句尾定格，你说完按 V 停止，绝不切尾）；点此切回自动停录'
+                    ? '自动停录：播到句尾自动结束（含 0.5s 尾音保护；点击切为手动停录）'
+                    : '手动停录：视频句尾定格等你把最后几个词说完，按 V 手动结束（点击切回自动停录）'
                 }
               >
-                {autoStopAtEnd ? '自动停' : '手动停'}
+                {autoStopAtEnd ? <CircleStop size={13} /> : <Hand size={13} />}
               </button>
             </div>
           </div>

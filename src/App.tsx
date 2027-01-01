@@ -197,6 +197,9 @@ export function App() {
   const [dataset, setDataset] = useState<VideoDataset | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [apiStatus, setApiStatus] = useState<'checking' | 'ready' | 'unavailable'>('checking')
+  const [apiRetryCount, setApiRetryCount] = useState(0)
+  const [catalogNonce, setCatalogNonce] = useState(0)
   const [storageError, setStorageError] = useState<string | null>(null)
   const [demoPlaying, setDemoPlaying] = useState(false)
 
@@ -341,6 +344,7 @@ export function App() {
 
   // Load built-in video catalog (supports ?video=<id> deep-link from Chrome Companion Extension)
   useEffect(() => {
+    let cancelled = false
     const requestedVideoId = (() => {
       try {
         const id = new URLSearchParams(window.location.search).get('video')?.trim() || ''
@@ -351,8 +355,14 @@ export function App() {
     })()
 
     fetch('/data/videos.json')
-      .then((r) => (r.ok ? r.json() : { videos: [] }))
-      .then((data: { videos?: VideoMeta[] }) => {
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return (await r.json()) as { videos?: VideoMeta[] }
+      })
+      .then((data) => {
+        if (cancelled) return
+        setApiStatus('ready')
+        setApiRetryCount(0)
         const list = Array.isArray(data.videos) ? data.videos : []
         setBuiltinVideos(list)
         if (requestedVideoId) {
@@ -371,18 +381,48 @@ export function App() {
         }
       })
       .catch(() => {
-        if (requestedVideoId) {
-          setActiveVideoId(requestedVideoId)
-          return
-        }
+        if (cancelled) return
         const customs = loadCustomVideosMeta()
         if (customs.length > 0) {
+          setApiStatus('ready')
           setActiveVideoId((prev) => prev || customs[0].id)
-        } else {
-          setActiveVideoId((prev) => prev || 'demo-welcome')
+          return
         }
+        // Backend API is starting or restarting — show friendly auto-reconnect page instead of blank/error!
+        setApiStatus('unavailable')
+        setLoading(false)
       })
-  }, [])
+    return () => {
+      cancelled = true
+    }
+  }, [catalogNonce])
+
+  // Auto-poll /api/health every 2s whenever the local API server is starting or restarting
+  useEffect(() => {
+    if (apiStatus !== 'unavailable') return
+    let cancelled = false
+    const checkHealth = async () => {
+      try {
+        const res = await fetch('/api/health')
+        if (!cancelled && res.ok) {
+          setApiStatus('checking')
+          setLoading(true)
+          setCatalogNonce((n) => n + 1)
+          return
+        }
+      } catch {
+        // still booting
+      }
+      if (!cancelled) {
+        setApiRetryCount((c) => c + 1)
+      }
+    }
+    const timer = window.setInterval(() => void checkHealth(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [apiStatus])
 
   // Load active video dataset with AbortController + generation guard (P1-03)
   useEffect(() => {
@@ -2208,8 +2248,54 @@ export function App() {
         </div>
       )}
 
-      {loading ? (
-        <div className="loading-state">正在加载字幕与习语索引...</div>
+      {apiStatus === 'unavailable' ? (
+        <div className="api-boot-screen">
+          <div className="api-boot-card">
+            <div className="api-boot-spinner">
+              <Loader2 size={28} className="spin brand-icon" />
+            </div>
+            <h2 className="api-boot-title">EchoLab 本地服务正在启动或重连中…</h2>
+            <p className="api-boot-desc">
+              页面正在自动等待本地 API 就绪（每 2 秒自动重连{apiRetryCount > 0 ? ` · 已尝试 ${apiRetryCount} 次` : ''}），就绪后会自动进入学习工作台，无需手动刷新。
+            </p>
+            <div className="api-boot-hint">
+              如果是首次打开且未启动后台服务，请在终端运行 <code>bun run dev</code> 或启动 Docker 容器。
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setApiStatus('checking')
+                  setLoading(true)
+                  setCatalogNonce((n) => n + 1)
+                }}
+              >
+                <RefreshCw size={14} /> 立即重连
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setApiStatus('ready')
+                  setActiveVideoId('demo-welcome')
+                }}
+              >
+                <Sparkles size={14} /> 先进入离线演示
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : loading ? (
+        <div className="api-boot-screen">
+          <div className="api-boot-card">
+            <div className="api-boot-spinner">
+              <Loader2 size={26} className="spin brand-icon" />
+            </div>
+            <h2 className="api-boot-title">正在准备字幕与习语索引…</h2>
+            <p className="api-boot-desc">正在从本机 SQLite 载入你的学习进度与视频切分。</p>
+          </div>
+        </div>
       ) : loadError ? (
         <div className="loading-state">
           <h2 style={{ marginTop: 0, color: '#f8fafc' }}>字幕加载失败</h2>
