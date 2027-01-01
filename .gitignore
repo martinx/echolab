@@ -1,6 +1,7 @@
 # Dependencies & build outputs
 node_modules/
 dist/
+/release/
 .vite/
 
 # Local user-imported video transcripts (keep catalog & MIT demo clean)
