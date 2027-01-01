@@ -18,7 +18,6 @@ import {
   Sparkles,
   Trash2,
   Volume2,
-  Waves,
   X,
 } from 'lucide-react'
 import type {
@@ -687,26 +686,10 @@ export function InspectorPanel({
     if (!onQuickAskTutor || effectiveTab === 'tutor') return null
     return (
       <div className="ins-quick-ask-bar" data-tutor-ignore="true">
-        <button
-          type="button"
-          className="ins-quick-link-btn"
-          title={`让${assistantName}拆解当前句子/词条的连读与弱读`}
-          onClick={() =>
-            onQuickAskTutor({
-              sourceKind: 'pronunciation',
-              quote: inspected?.term || activeSegment?.text,
-              prompt: inspected?.term
-                ? `请拆解「${inspected.term}」在当前原句里的连读、吞音、弱读和重音节奏。`
-                : '请拆解当前原句里的连读、失去爆破、弱读和重音节奏，标出容易听糊的地方。',
-              autoSend: true,
-            })
-          }
-        >
-          <Waves size={12} /> 连读
-        </button>
+        <Sparkles size={13} className="ins-quick-ask-icon" />
         <input
           className="ins-quick-ask-input"
-          placeholder={`不懂继续问${assistantName}… (回车追问)`}
+          placeholder={`不懂继续问 ${assistantName}… (回车追问)`}
           value={quickFollowInput}
           onChange={(e) => setQuickFollowInput(e.target.value)}
           onKeyDown={(e) => {
@@ -725,7 +708,7 @@ export function InspectorPanel({
         <button
           type="button"
           className="ins-quick-send-btn"
-          title={`打开与${assistantName}的多轮追问 (⌘J)`}
+          title={`打开与 ${assistantName} 的多轮追问 (⌘J)`}
           onClick={() => {
             const q = quickFollowInput.trim()
             setQuickFollowInput('')
