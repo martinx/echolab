@@ -4,7 +4,7 @@
   "short_name": "EchoLab",
   "version": "1.0.0",
   "homepage_url": "https://martinx.github.io/echolab/",
-  "description": "One-click import of YouTube video metadata & English transcripts from your logged-in browser directly into your local EchoLab Studio. Zero cookies.txt, zero yt-dlp.",
+  "description": "One-click import YouTube metadata & English captions from your browser to local EchoLab Studio. Zero cookies.txt or yt-dlp.",
   "permissions": [
     "activeTab",
     "scripting",

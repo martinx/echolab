@@ -21,6 +21,7 @@ if (!fs.existsSync(manifestPath)) {
 
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
   name?: string
+  short_name?: string
   version?: string
   description?: string
   homepage_url?: string
@@ -30,6 +31,18 @@ const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
 
 if (manifest.manifest_version !== 3 || !manifest.version) {
   console.error('❌ Invalid manifest.json (expected manifest_version 3 and version)')
+  process.exit(1)
+}
+if ((manifest.name || '').length > 75) {
+  console.error(`❌ manifest.name exceeds Chrome Web Store limit of 75 chars (${manifest.name?.length})`)
+  process.exit(1)
+}
+if ((manifest.short_name || '').length > 12) {
+  console.error(`❌ manifest.short_name exceeds Chrome Web Store limit of 12 chars (${manifest.short_name?.length})`)
+  process.exit(1)
+}
+if ((manifest.description || '').length > 132) {
+  console.error(`❌ manifest.description exceeds Chrome Web Store limit of 132 chars (${manifest.description?.length})`)
   process.exit(1)
 }
 
