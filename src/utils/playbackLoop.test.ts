@@ -131,4 +131,20 @@ describe('playbackLoop engine (single-sentence loop, slice loop, seek grace & re
     expect(shouldSnapToLoopStartOnPlay(26.5, activeLoop)).toBe(false)
     expect(shouldSnapToLoopStartOnPlay(0, null)).toBe(false)
   })
+
+  test('end_one_shot reports a timestamp strictly inside the finished sentence so highlight never jumps to sentence #2', () => {
+    // Sentence #1 is [0.079, 4.149]; Sentence #2 starts at 4.149.
+    // Ending single-sentence dubbing at t=4.16 must report < 4.149 so activeSegId stays on Sentence #1!
+    const res = evaluatePlaybackTick({
+      currentTime: 4.16,
+      isPlaying: true,
+      nowMs: 5000,
+      seekGraceUntilMs: 2000,
+      oneShotRange: { start: 0.079, end: 4.149, mode: 'ab' },
+      activeLoopRange: null,
+    })
+    expect(res.kind).toBe('end_one_shot')
+    expect(res.reportTime).toBeLessThan(4.149)
+    expect(res.reportTime).toBeGreaterThanOrEqual(0.079)
+  })
 })

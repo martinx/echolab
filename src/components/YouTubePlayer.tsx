@@ -160,6 +160,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   activeLoopRangeRef.current = activeLoopRange
   const lastRequestedRateAtRef = useRef(0)
   const seekGraceUntilRef = useRef(0)
+  const pauseGuardUntilRef = useRef(0)
   const oneShotRangeRef = useRef<OneShotPlaybackRange | null>(null)
   const oneShotEndOverrideRef = useRef<(() => void) | null>(null)
   const pendingStartCallbackRef = useRef<{
@@ -332,6 +333,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     // Only non-looping playback (e.g., AB compare or one-shot Play Full Slice) uses oneShotRangeRef.
     // Looping playback is enforced live from activeLoopRangeRef so refresh / re-click / Play button always loop!
     oneShotRangeRef.current = loop ? null : { start, end: safeEnd, mode }
+    pauseGuardUntilRef.current = 0
     seekGraceUntilRef.current = Date.now() + 1200
     p.seekTo(start, true)
     p.playVideo()
@@ -348,6 +350,25 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       const now = Date.now()
       const t = el.currentTime || 0
 
+      if (now < pauseGuardUntilRef.current) {
+        if (!el.paused) el.pause()
+        callbacksRef.current.onTimeUpdate?.(t, false)
+        return
+      }
+
+      // As soon as playhead visibly lands inside the target range, end seek grace early
+      // so short sentences (<1.2s) still stop right at `end` with zero overrun!
+      const activeTarget = oneShotRangeRef.current ?? activeLoopRangeRef.current
+      if (
+        playing &&
+        activeTarget &&
+        now < seekGraceUntilRef.current &&
+        t >= activeTarget.start - 0.35 &&
+        t <= activeTarget.end - 0.15
+      ) {
+        seekGraceUntilRef.current = 0
+      }
+
       const action = evaluatePlaybackTick({
         currentTime: t,
         isPlaying: playing,
@@ -357,11 +378,14 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         activeLoopRange: activeLoopRangeRef.current,
       })
 
+      let reportPlaying = playing
       if (action.kind === 'clear_one_shot') {
         oneShotRangeRef.current = null
         oneShotEndOverrideRef.current = null
         stopActiveDubSession(true)
       } else if (action.kind === 'end_one_shot') {
+        pauseGuardUntilRef.current = now + 900
+        reportPlaying = false
         el.pause()
         finishOneShotRange()
       } else if (action.kind === 'seek_loop') {
@@ -370,14 +394,14 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         if (el.paused) void el.play().catch(() => {})
       }
 
-      if (playing && Date.now() >= seekGraceUntilRef.current - 700) {
+      if (reportPlaying && Date.now() >= seekGraceUntilRef.current - 700) {
         firePendingStartIfWaiting(t)
       }
       if (dubSessionRef.current) {
-        syncDubAudioToVideoTime(action.reportTime, playing)
+        syncDubAudioToVideoTime(action.reportTime, reportPlaying)
       }
 
-      callbacksRef.current.onTimeUpdate?.(action.reportTime, playing)
+      callbacksRef.current.onTimeUpdate?.(action.reportTime, reportPlaying)
     }, 60)
     return () => window.clearInterval(timer)
   }, [useLocalMedia, localMedia?.url])
@@ -475,6 +499,27 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       const now = Date.now()
       const t = p.getCurrentTime?.() ?? 0
 
+      // Suppress stale PLAYING ticks right after programmatic pauseVideo() at end of a sentence/clip
+      // so the transcript highlight never jumps to the next sentence after stopping!
+      if (now < pauseGuardUntilRef.current) {
+        if (playing) p.pauseVideo()
+        callbacksRef.current.onTimeUpdate?.(t, false)
+        return
+      }
+
+      // As soon as playhead visibly lands inside the target range, end seek grace early
+      // so short sentences (<1.2s) still stop right at `end` with zero overrun!
+      const activeTarget = oneShotRangeRef.current ?? activeLoopRangeRef.current
+      if (
+        playing &&
+        activeTarget &&
+        now < seekGraceUntilRef.current &&
+        t >= activeTarget.start - 0.35 &&
+        t <= activeTarget.end - 0.15
+      ) {
+        seekGraceUntilRef.current = 0
+      }
+
       // Guard against YouTube silently dropping playbackRate back to 1x right after seek/buffer
       if (playing && now - lastRequestedRateAtRef.current <= 1200) {
         const expected = resolveSupportedPlaybackRate(
@@ -495,11 +540,14 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         activeLoopRange: activeLoopRangeRef.current,
       })
 
+      let reportPlaying = playing
       if (action.kind === 'clear_one_shot') {
         oneShotRangeRef.current = null
         oneShotEndOverrideRef.current = null
         stopActiveDubSession(true)
       } else if (action.kind === 'end_one_shot') {
+        pauseGuardUntilRef.current = now + 900
+        reportPlaying = false
         p.pauseVideo()
         finishOneShotRange()
       } else if (action.kind === 'seek_loop') {
@@ -509,10 +557,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       }
 
       if (dubSessionRef.current) {
-        syncDubAudioToVideoTime(action.reportTime, playing)
+        syncDubAudioToVideoTime(action.reportTime, reportPlaying)
       }
 
-      callbacksRef.current.onTimeUpdate?.(action.reportTime, playing)
+      callbacksRef.current.onTimeUpdate?.(action.reportTime, reportPlaying)
     }, 80)
 
     return () => {
@@ -553,6 +601,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       if (useLocalMedia) {
         const el = localMediaElRef.current
         if (!el) return
+        pauseGuardUntilRef.current = 0
         oneShotRangeRef.current = loop ? null : { start, end: safeEnd, mode }
         seekGraceUntilRef.current = Date.now() + 900
         el.currentTime = start
@@ -597,6 +646,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
           firePendingStartIfWaiting(opts.start)
           return
         }
+        pauseGuardUntilRef.current = 0
         oneShotRangeRef.current = { start: opts.start, end: safeEnd, mode: 'ab' }
         seekGraceUntilRef.current = Date.now() + 900
         el.muted = opts.muted
@@ -661,6 +711,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
           void audio.play().catch(() => opts.onEnded?.())
           return
         }
+        pauseGuardUntilRef.current = 0
         oneShotRangeRef.current = { start: opts.start, end: safeEnd, mode: 'ab' }
         seekGraceUntilRef.current = Date.now() + 900
         el.muted = true
@@ -769,6 +820,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         const el = localMediaElRef.current
         if (!el) return
         if (el.paused) {
+          pauseGuardUntilRef.current = 0
           const loopRange = activeLoopRangeRef.current
           if (!oneShotRangeRef.current && loopRange && shouldSnapToLoopStartOnPlay(el.currentTime || 0, loopRange)) {
             seekGraceUntilRef.current = Date.now() + 900
@@ -786,6 +838,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       if (p.getPlayerState() === window.YT?.PlayerState.PLAYING) {
         p.pauseVideo()
       } else {
+        pauseGuardUntilRef.current = 0
         const loopRange = activeLoopRangeRef.current
         if (
           !oneShotRangeRef.current &&

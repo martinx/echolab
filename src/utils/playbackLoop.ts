@@ -91,7 +91,10 @@ export function evaluatePlaybackTick(params: {
       return { kind: 'clear_one_shot', reportTime: currentTime }
     }
     if (!inSeekGrace && currentTime >= oneShotRange.end - 0.05) {
-      return { kind: 'end_one_shot', reportTime: oneShotRange.end }
+      // Keep reportTime strictly inside the finished range so adjacent next sentence (start === end)
+      // never gets falsely selected when a single-sentence recording or AB clip ends.
+      const insideEnd = Math.max(oneShotRange.start, oneShotRange.end - 0.08)
+      return { kind: 'end_one_shot', reportTime: insideEnd }
     }
     return { kind: 'none', reportTime: currentTime }
   }

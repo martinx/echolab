@@ -412,10 +412,10 @@ export function RecorderPanel({
           )
         },
         onRangeEnded: () => {
-          // Add a 350ms trailing pad so the final spoken syllable is never clipped!
+          // Brief 180ms trailing pad so the final spoken syllable isn't clipped while video stays stopped
           autoStopTimerRef.current = window.setTimeout(() => {
             stopRecording(false)
-          }, 350)
+          }, 180)
         },
       })
     }
