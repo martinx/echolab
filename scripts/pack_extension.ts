@@ -79,9 +79,9 @@ fs.copyFileSync(iconSrc, iconOut)
 // 3. Generate exact 1280x800 store screenshots & 440x280 promo tile from docs/assets when sips is available
 const hasSips = spawnSync('which', ['sips']).status === 0
 const screenshotPairs: Array<[string, string]> = [
-  ['studio-overview.png', 'screenshot-1-studio-1280x800.png'],
-  ['video-library.png', 'screenshot-2-library-1280x800.png'],
-  ['ai-deep-dive.png', 'screenshot-3-ai-1280x800.png'],
+  ['studio-overview-v2.png', 'screenshot-1-studio-1280x800.png'],
+  ['video-library-v2.png', 'screenshot-2-library-1280x800.png'],
+  ['ai-deep-dive-v2.png', 'screenshot-3-ai-1280x800.png'],
 ]
 
 for (const [srcName, destName] of screenshotPairs) {
@@ -95,7 +95,7 @@ for (const [srcName, destName] of screenshotPairs) {
   }
 }
 
-const promoSrc = path.join(rootDir, 'docs', 'assets', 'studio-overview.png')
+const promoSrc = path.join(rootDir, 'docs', 'assets', 'studio-overview-v2.png')
 const promoOut = path.join(outDir, 'promo-tile-440x280.png')
 if (fs.existsSync(promoSrc) && hasSips) {
   // Scale to width 448 (448x280 at 16:10), then center-crop to exact 440x280

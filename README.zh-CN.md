@@ -10,16 +10,16 @@
 
 **EchoLab** 是一款完全本地优先的英语精听、习语积累与口语跟读工作台，专为开发者与技术从业者打造：通过 **Chrome 伴侣插件** 一键导入 YouTube 技术访谈与工程演讲，底层采用 **Bun 原生 SQLite** 持久化，结合 **本机 Ollama 大模型**（或任意 OpenAI 兼容 API），把“听不懂连读、背不住习语、说不出地道表达”拆解成高效闭环。
 
-![EchoLab 三栏工作台 · Dario Amodei TIME 访谈与本机 qwen3.5:9b 原句精讲](./docs/assets/ai-deep-dive.png)
+![EchoLab 三栏工作台 · Dario Amodei TIME 访谈与本机 qwen3.5:9b 原句精讲](./docs/assets/ai-deep-dive-v2.png)
 
 <details>
 <summary>展开查看更多实景截图（三栏工作台、⌘K 视频库、本机 Ollama 设置）</summary>
 
 | 三栏精听工作台 | ⌘K 视频素材库 |
 | :---: | :---: |
-| ![Studio Overview](./docs/assets/studio-overview.png) | ![Video Library](./docs/assets/video-library.png) |
+| ![Studio Overview](./docs/assets/studio-overview-v2.png) | ![Video Library](./docs/assets/video-library-v2.png) |
 
-![本机 Ollama 与 AI 模型设置](./docs/assets/settings-ai.png)
+![本机 Ollama 与 AI 模型设置](./docs/assets/settings-ai-v2.png)
 
 </details>
 

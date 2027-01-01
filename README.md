@@ -10,16 +10,16 @@
 
 **EchoLab** is a local-first web studio designed for software engineers and technical professionals to sharpen real-world English listening, idiomatic understanding, and spoken fluency directly from YouTube tech podcasts, engineering talks, and interviews—powered by **Bun native SQLite**, a **Chrome/Arc/Edge Companion Extension**, and **local LLMs (Ollama)** or any **OpenAI-compatible API**.
 
-![EchoLab Studio featuring Dario Amodei TIME 2026 Interview & Local qwen3.5:9b Deep-Dive](./docs/assets/ai-deep-dive.png)
+![EchoLab Studio featuring Dario Amodei TIME 2026 Interview & Local qwen3.5:9b Deep-Dive](./docs/assets/ai-deep-dive-v2.png)
 
 <details>
 <summary>More Screenshots (3-Column Studio, ⌘K Video Library, Local Ollama Settings)</summary>
 
 | 3-Column Listening Studio | ⌘K Video Library & Import |
 | :---: | :---: |
-| ![Studio Overview](./docs/assets/studio-overview.png) | ![Video Library](./docs/assets/video-library.png) |
+| ![Studio Overview](./docs/assets/studio-overview-v2.png) | ![Video Library](./docs/assets/video-library-v2.png) |
 
-![Local Ollama & AI Settings](./docs/assets/settings-ai.png)
+![Local Ollama & AI Settings](./docs/assets/settings-ai-v2.png)
 
 </details>
 
