@@ -331,8 +331,19 @@ button {
 
 .yt-shell {
   width: 100%;
-  height: clamp(240px, 30vh, 340px);
+  aspect-ratio: 16 / 9;
+  max-height: clamp(280px, 46vh, 560px);
   background: #000;
+}
+
+.yt-shell.demo-player-shell {
+  aspect-ratio: auto;
+  height: clamp(210px, 28vh, 280px);
+}
+
+.yt-shell.local-audio-mode {
+  aspect-ratio: auto;
+  height: 168px;
 }
 
 .yt-mount, .yt-mount iframe {

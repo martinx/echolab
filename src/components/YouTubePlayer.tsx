@@ -391,7 +391,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   if (useLocalMedia && localMedia) {
     const sizeMb = (localMedia.sizeBytes / (1024 * 1024)).toFixed(1)
     return (
-      <div className="yt-shell local-media-shell">
+      <div
+        className={`yt-shell local-media-shell ${localMedia.kind === 'audio' ? 'local-audio-mode' : ''}`}
+      >
         <div className="local-media-badge-bar">
           <span className="local-media-pill">
             <HardDrive size={12} /> 离线本地{localMedia.kind === 'video' ? '视频' : '音频'} · {sizeMb} MB
