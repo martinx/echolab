@@ -790,6 +790,8 @@ export function SettingsModal({
                   </div>
                 </div>
                 <input
+                  type="text"
+                  className="setting-input"
                   style={{ width: 160 }}
                   maxLength={16}
                   placeholder="小回声"
