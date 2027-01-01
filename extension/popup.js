@@ -8,6 +8,8 @@ const videoTitle = document.getElementById('videoTitle')
 const notYoutubeBox = document.getElementById('notYoutubeBox')
 const sendBtn = document.getElementById('sendBtn')
 const openStudioBtn = document.getElementById('openStudioBtn')
+const syncCookiesBtn = document.getElementById('syncCookiesBtn')
+const cookiesBadge = document.getElementById('cookiesBadge')
 const statusBox = document.getElementById('statusBox')
 const serverUrlInput = document.getElementById('serverUrlInput')
 const saveServerBtn = document.getElementById('saveServerBtn')
@@ -55,6 +57,48 @@ async function checkServerHealth() {
   serverBadge.textContent = '未检测到本地服务'
   serverBadge.className = 'server-pill err'
   return false
+}
+
+async function checkCookiesStatus() {
+  if (!cookiesBadge || !syncCookiesBtn) return
+  try {
+    const res = await fetch(`${serverUrl}/api/settings/cookies-status`)
+    if (res.ok) {
+      const data = await res.json()
+      if (data?.configured) {
+        cookiesBadge.textContent = '已同步'
+        cookiesBadge.className = 'cookie-pill ok'
+        syncCookiesBtn.textContent = '✓ 已同步登录态（点此重新同步）'
+        syncCookiesBtn.classList.add('synced')
+        return
+      }
+    }
+  } catch {
+    // ignore
+  }
+  cookiesBadge.textContent = '未同步'
+  cookiesBadge.className = 'cookie-pill'
+  syncCookiesBtn.textContent = '一键同步 YouTube 登录态到本机'
+  syncCookiesBtn.classList.remove('synced')
+}
+
+function formatNetscapeCookies(cookies) {
+  const lines = [
+    '# Netscape HTTP Cookie File',
+    '# Synced directly by EchoLab Companion to local EchoLab Studio (never leaves your machine)',
+  ]
+  for (const c of cookies) {
+    const domain = String(c.domain || '')
+    if (!domain) continue
+    const includeSubdomains = domain.startsWith('.') ? 'TRUE' : 'FALSE'
+    const path = c.path || '/'
+    const secure = c.secure ? 'TRUE' : 'FALSE'
+    const expiry = c.expirationDate ? String(Math.floor(c.expirationDate)) : '0'
+    const name = String(c.name || '')
+    const value = String(c.value || '')
+    lines.push(`${domain}\t${includeSubdomains}\t${path}\t${secure}\t${expiry}\t${name}\t${value}`)
+  }
+  return `${lines.join('\n')}\n`
 }
 
 /**
@@ -293,6 +337,12 @@ async function init() {
   activeVideoId = tab?.url ? extractVideoIdFromUrl(tab.url) : ''
 
   const serverOk = await checkServerHealth()
+  if (syncCookiesBtn) {
+    syncCookiesBtn.disabled = !serverOk
+  }
+  if (serverOk) {
+    await checkCookiesStatus()
+  }
 
   if (activeVideoId) {
     videoCard.classList.remove('hidden')
@@ -316,8 +366,66 @@ saveServerBtn.addEventListener('click', async () => {
   await chrome.storage.local.set({ echolabServerUrl: clean })
   const ok = await checkServerHealth()
   if (activeVideoId) sendBtn.disabled = !ok
+  if (syncCookiesBtn) syncCookiesBtn.disabled = !ok
+  if (ok) await checkCookiesStatus()
   setStatus(ok ? `已连接 ${clean}` : `无法连接 ${clean}，请检查 EchoLab 是否已启动`, ok ? 'ok' : 'err')
 })
+
+if (syncCookiesBtn) {
+  syncCookiesBtn.addEventListener('click', async () => {
+    syncCookiesBtn.disabled = true
+    setStatus('正在请求浏览器授权读取 YouTube 登录态（仅发往本机 EchoLab）...')
+    try {
+      const granted = await chrome.permissions.request({ permissions: ['cookies'] })
+      if (!granted) {
+        setStatus('你取消了授权；如需一键缓存离线视频/音频，可随时再点此按钮并选择「允许」。', 'err')
+        syncCookiesBtn.disabled = false
+        return
+      }
+
+      const cookies = await chrome.cookies.getAll({ domain: 'youtube.com' })
+      if (!Array.isArray(cookies) || cookies.length === 0) {
+        setStatus('当前浏览器未检测到 YouTube Cookie，请先打开 youtube.com 并登录账号后再点同步。', 'err')
+        syncCookiesBtn.disabled = false
+        return
+      }
+
+      const hasAuthCookie = cookies.some((c) =>
+        /^(SID|HSID|SSID|APISID|SAPISID|LOGIN_INFO|__Secure-1PSID|__Secure-3PSID)$/.test(c.name)
+      )
+      if (!hasAuthCookie) {
+        setStatus('检测到当前浏览器尚未登录 YouTube 账号，请先登录 youtube.com 后再点同步。', 'err')
+        syncCookiesBtn.disabled = false
+        return
+      }
+
+      const content = formatNetscapeCookies(cookies)
+      setStatus(`已读取 ${cookies.length} 条 YouTube 登录态，正在写入本机 EchoLab...`)
+
+      const res = await fetch(`${serverUrl}/api/settings/upload-cookies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.ok) {
+        setStatus(data.error || `同步失败 (HTTP ${res.status})`, 'err')
+        syncCookiesBtn.disabled = false
+        return
+      }
+
+      await checkCookiesStatus()
+      setStatus(
+        `✓ 已同步 ${cookies.length} 条登录态到本机 EchoLab！现在可回到 EchoLab 一键缓存离线视频/音频。`,
+        'ok'
+      )
+    } catch (err) {
+      setStatus(`同步出错：${err instanceof Error ? err.message : String(err)}`, 'err')
+    } finally {
+      syncCookiesBtn.disabled = false
+    }
+  })
+}
 
 openStudioBtn.addEventListener('click', async () => {
   const target = activeVideoId ? `${serverUrl}/?video=${encodeURIComponent(activeVideoId)}` : serverUrl

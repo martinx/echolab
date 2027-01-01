@@ -641,14 +641,20 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
       // 0c. Local YouTube Cookies Upload / Status / Delete (saved strictly inside gitignored data/, never exported)
       if (pathname === '/api/settings/cookies-status') {
-        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        if (req.method !== 'GET') {
+          return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, extCors)
+        }
         const cookiesPath = path.resolve(rootDir, 'data', 'youtube-cookies.txt')
         const exists = fs.existsSync(cookiesPath) && fs.statSync(cookiesPath).size > 32
-        return jsonResponse({
-          ok: true,
-          configured: exists,
-          updatedAt: exists ? fs.statSync(cookiesPath).mtimeMs : null,
-        })
+        return jsonResponse(
+          {
+            ok: true,
+            configured: exists,
+            updatedAt: exists ? fs.statSync(cookiesPath).mtimeMs : null,
+          },
+          200,
+          extCors
+        )
       }
 
       if (pathname === '/api/settings/cookies') {
@@ -661,23 +667,29 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
               // ignore
             }
           }
-          return jsonResponse({ ok: true, configured: false })
+          return jsonResponse({ ok: true, configured: false }, 200, extCors)
         }
-        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, extCors)
       }
 
       if (pathname === '/api/settings/upload-cookies') {
-        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        if (req.method !== 'POST') {
+          return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, extCors)
+        }
         let text = ''
         const ct = req.headers.get('content-type') || ''
         if (ct.includes('multipart/form-data')) {
           const form = await req.formData()
           const file = form.get('file')
           if (!(file instanceof File) || file.size <= 0) {
-            return jsonResponse({ ok: false, error: '请选择导出的 cookies.txt 文件' }, 400)
+            return jsonResponse({ ok: false, error: '请选择有效的 cookies.txt 文件' }, 400, extCors)
           }
           if (file.size > 2 * 1024 * 1024) {
-            return jsonResponse({ ok: false, error: '文件过大（请确认选择的是纯文本 cookies.txt）' }, 413)
+            return jsonResponse(
+              { ok: false, error: '文件过大（请确认选择的是纯文本 cookies.txt）' },
+              413,
+              extCors
+            )
           }
           text = await file.text()
         } else {
@@ -693,9 +705,10 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             {
               ok: false,
               error:
-                '该文件看起来不是有效的 YouTube Netscape cookies.txt（请确认是在已登录的 youtube.com 页面点 Export 导出的文件）。',
+                '未检测到有效的 YouTube 登录 Cookie（请确认已在浏览器登录 youtube.com 后再通过 EchoLab 伴侣插件同步或上传标准 Netscape cookies.txt）。',
             },
-            400
+            400,
+            extCors
           )
         }
 
@@ -703,7 +716,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         fs.mkdirSync(dataRoot, { recursive: true })
         const destPath = path.join(dataRoot, 'youtube-cookies.txt')
         fs.writeFileSync(destPath, text, { encoding: 'utf-8', mode: 0o600 })
-        return jsonResponse({ ok: true, configured: true })
+        return jsonResponse({ ok: true, configured: true }, 200, extCors)
       }
 
       // 1. Live Video Catalog & Datasets served straight from SQLite (/data/*)

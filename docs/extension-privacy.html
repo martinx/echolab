@@ -73,6 +73,15 @@
           English caption track from the active tab.
         </li>
         <li>
+          <strong>Optional YouTube Session Sync (on explicit opt-in click only):</strong> If you
+          explicitly click <em>"Sync YouTube Session to Local EchoLab"</em> and approve the
+          browser's optional <code>cookies</code> permission prompt, the extension reads cookies
+          strictly for the <code>youtube.com</code> domain and sends them exclusively to your own
+          local EchoLab server (<code>http://127.0.0.1</code> / <code>http://localhost</code>) so
+          local <code>yt-dlp</code> can cache offline audio/video on your device. This permission is
+          never requested on install and is never used automatically in the background.
+        </li>
+        <li>
           <strong>Local Settings (<code>chrome.storage.local</code>):</strong> Stores only the local
           EchoLab server URL you configure (default: <code>http://127.0.0.1:5175</code>).
         </li>
@@ -81,7 +90,8 @@
       <h2>2. Where Data Is Sent</h2>
       <ul>
         <li>
-          Extracted metadata and captions are sent <strong>exclusively to your own local EchoLab
+          Extracted metadata, captions, and (only if you explicitly opt in) <code>youtube.com</code>{' '}
+          session cookies are sent <strong>exclusively to your own local EchoLab
           instance</strong> (<code>http://127.0.0.1</code> or <code>http://localhost</code>).
         </li>
         <li>
@@ -94,7 +104,8 @@
       <ul>
         <li><code>activeTab</code> &amp; <code>scripting</code>: Read caption data from the currently open YouTube tab only when you click the button.</li>
         <li><code>storage</code>: Remember your local EchoLab port/URL preference.</li>
-        <li><code>host_permissions</code> (<code>youtube.com</code>, <code>127.0.0.1</code>, <code>localhost</code>): Fetch the caption track on the active YouTube tab and send it to your local EchoLab API.</li>
+        <li><code>optional_permissions: ["cookies"]</code>: Never requested at install time. Requested only if you explicitly click the optional offline-media sync button to forward <code>youtube.com</code> cookies directly to your own local EchoLab server.</li>
+        <li><code>host_permissions</code> (<code>*.youtube.com</code>, <code>127.0.0.1</code>, <code>localhost</code>): Fetch the caption track on the active YouTube tab and communicate exclusively with your local EchoLab API.</li>
       </ul>
 
       <h2>4. Open Source &amp; Contact</h2>

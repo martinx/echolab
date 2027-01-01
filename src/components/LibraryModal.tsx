@@ -53,8 +53,6 @@ interface Props {
 
 const CHROME_STORE_URL =
   'https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl'
-const COOKIES_EXPORTER_EXT_URL =
-  'https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc'
 
 const ACCENT_SUGGESTIONS = [
   'US English',
@@ -245,6 +243,7 @@ export function LibraryModal({
     youtubeId: string
     title: string
     mediaType: 'audio' | 'video'
+    openedAt: number
   } | null>(null)
 
   // One-input automatic import
@@ -375,6 +374,51 @@ export function LibraryModal({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, mode, editingId, filtered, cursor, onClose, onSelectVideo])
+
+  // Auto-detect when the user clicks "一键同步 YouTube 登录态" in our EchoLab Companion Extension
+  // and immediately resume caching without requiring any extra click.
+  useEffect(() => {
+    if (!open || !mediaAuthGuide) return
+    let cancelled = false
+    let triggered = false
+
+    const checkSynced = async () => {
+      if (cancelled || triggered) return
+      try {
+        const res = await fetch('/api/settings/cookies-status')
+        if (!res.ok) return
+        const data = (await res.json()) as { configured?: boolean; updatedAt?: number | null }
+        if (
+          !cancelled &&
+          !triggered &&
+          data.configured &&
+          typeof data.updatedAt === 'number' &&
+          data.updatedAt > mediaAuthGuide.openedAt
+        ) {
+          triggered = true
+          const g = mediaAuthGuide
+          setMediaAuthGuide(null)
+          setPackMsg({
+            ok: true,
+            text: '✓ 已收到 EchoLab 伴侣插件同步的本机登录态，正在自动为你继续缓存离线媒体...',
+          })
+          void handleCacheYoutubeMedia(g.videoId, g.youtubeId, g.title, g.mediaType)
+        }
+      } catch {
+        // ignore transient errors
+      }
+    }
+
+    const timer = window.setInterval(() => void checkSynced(), 2500)
+    const onFocus = () => void checkSynced()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mediaAuthGuide])
 
   if (!open) return null
 
@@ -594,7 +638,7 @@ export function LibraryModal({
       if (!res.ok || !data.ok || !data.localMedia) {
         if (data.needsAuth) {
           setPackMsg(null)
-          setMediaAuthGuide({ videoId, youtubeId, title, mediaType })
+          setMediaAuthGuide({ videoId, youtubeId, title, mediaType, openedAt: Date.now() })
           return
         }
         setPackMsg({ ok: false, text: data.error || `缓存本地${label}失败` })
@@ -780,47 +824,82 @@ export function LibraryModal({
                   <div className="wizard-card wizard-card-recommended">
                     <div className="wizard-card-header">
                       <span className="wizard-badge wizard-badge-primary">
-                        <Sparkles size={12} /> 推荐 · 一次配置，以后永久一键缓存
+                        <Sparkles size={12} /> 推荐 · 自家插件 1 键解锁，无需第三方工具
                       </span>
-                      <strong>方案一：3 步上传 YouTube 登录文件（自动续传）</strong>
+                      <strong>方案一：在 EchoLab 伴侣插件中一键同步登录态</strong>
                     </div>
                     <p className="wizard-desc">
-                      凭证仅保存在你本机私有目录（绝不上传云端、绝不进备份），配完一次后，以后所有视频/音频点一下就能直接离线缓存。
+                      无需安装任何第三方导出工具、无需找文件！EchoLab 伴侣插件（v1.1.0+）支持直接把本机浏览器的 YouTube 登录态安全同步到本机 EchoLab（绝不上传云端、绝不进备份），配完一次以后永久可用。
                     </p>
                     <ol className="wizard-steps">
                       <li>
-                        <span>安装免费的开源导出小工具（Get cookies.txt LOCALLY）</span>
-                        <a
-                          className="wizard-inline-btn wizard-inline-link"
-                          href={COOKIES_EXPORTER_EXT_URL}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          <ExternalLink size={12} /> 打开 Chrome 商店安装 ↗
-                        </a>
+                        <span>
+                          确保已安装最新版 <strong>EchoLab 伴侣插件 (v1.1.0+)</strong>（如本地已加载，在{' '}
+                          <code>chrome://extensions/</code> 点一下刷新图标即可）
+                        </span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          <a
+                            className="wizard-inline-btn wizard-inline-primary"
+                            href="/api/extension/download"
+                            download="echolab-companion-extension.zip"
+                          >
+                            <Download size={12} /> 下载最新插件包 (.zip)
+                          </a>
+                          <a
+                            className="wizard-inline-btn wizard-inline-link"
+                            href={CHROME_STORE_URL}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <Puzzle size={12} /> Chrome 商店 ↗
+                          </a>
+                        </div>
                       </li>
                       <li>
-                        <span>打开任意已登录的 YouTube 页面 → 点右上角该小工具 → 点「Export」保存 .txt 文件</span>
+                        <span>
+                          点浏览器右上角 <strong>EchoLab 伴侣插件图标</strong> → 点{' '}
+                          <strong>「一键同步 YouTube 登录态到本机」</strong> → 在弹窗点「允许」
+                        </span>
                         <a
                           className="wizard-inline-btn wizard-inline-link"
                           href={`https://www.youtube.com/watch?v=${mediaAuthGuide.youtubeId}`}
                           target="_blank"
                           rel="noreferrer"
                         >
-                          <ExternalLink size={12} /> 打开该 YouTube 视频 ↗
+                          <ExternalLink size={12} /> 确认浏览器已登录 YouTube ↗
                         </a>
                       </li>
                       <li>
-                        <span>点下方按钮选中刚导出的 .txt 文件，系统将自动配置并立刻开始缓存</span>
-                        <label className="wizard-inline-btn wizard-inline-primary">
+                        <span>同步后本页会自动检测并立刻开始缓存，也可手动点下方按钮重试：</span>
+                        <button
+                          type="button"
+                          className="wizard-inline-btn wizard-inline-primary"
+                          onClick={() =>
+                            void handleCacheYoutubeMedia(
+                              mediaAuthGuide.videoId,
+                              mediaAuthGuide.youtubeId,
+                              mediaAuthGuide.title,
+                              mediaAuthGuide.mediaType
+                            )
+                          }
+                        >
+                          <Sparkles size={12} /> 我已同步，立即缓存
+                          {mediaAuthGuide.mediaType === 'video' ? '视频' : '音频'}
+                        </button>
+                      </li>
+                    </ol>
+                    <details style={{ marginTop: 8, fontSize: 11.5, color: 'var(--muted)' }}>
+                      <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
+                        已有本地 cookies.txt？点此直接手动上传
+                      </summary>
+                      <div style={{ marginTop: 6 }}>
+                        <label className="wizard-inline-btn">
                           {cookiesUploading ? (
                             <Loader2 size={12} className="spin" />
                           ) : (
                             <Upload size={12} />
                           )}
-                          {cookiesUploading
-                            ? '正在配置并启动缓存...'
-                            : `上传 cookies.txt 并自动缓存${mediaAuthGuide.mediaType === 'video' ? '视频' : '音频'}`}
+                          {cookiesUploading ? '正在配置并启动缓存...' : '选择本地 cookies.txt 文件'}
                           <input
                             type="file"
                             accept=".txt,text/plain"
@@ -833,8 +912,8 @@ export function LibraryModal({
                             }}
                           />
                         </label>
-                      </li>
-                    </ol>
+                      </div>
+                    </details>
                   </div>
 
                   <div className="wizard-card">

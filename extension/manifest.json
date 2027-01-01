@@ -2,16 +2,19 @@
   "manifest_version": 3,
   "name": "EchoLab Companion — Send YouTube to EchoLab",
   "short_name": "EchoLab",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "homepage_url": "https://martinx.github.io/echolab/",
-  "description": "One-click import YouTube metadata & English captions from your browser to local EchoLab Studio. Zero cookies.txt or yt-dlp.",
+  "description": "One-click import YouTube metadata & English captions from your browser to local EchoLab Studio. Zero yt-dlp setup.",
   "permissions": [
     "activeTab",
     "scripting",
     "storage"
   ],
+  "optional_permissions": [
+    "cookies"
+  ],
   "host_permissions": [
-    "https://www.youtube.com/*",
+    "https://*.youtube.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],

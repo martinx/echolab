@@ -501,6 +501,45 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       const stJson = (await stRes.json()) as { configured?: boolean }
       expect(stJson.configured).toBe(true)
 
+      // 6c. Companion Extension direct JSON cookie sync + CORS headers (OPTIONS, POST, GET, 400 error)
+      const extOrigin = 'chrome-extension://hfelfahdalkblfcpkkgpcgoceanankjl'
+      const preflightRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/upload-cookies', {
+          method: 'OPTIONS',
+          headers: { Origin: extOrigin },
+        })
+      )
+      expect(preflightRes.status).toBe(204)
+      expect(preflightRes.headers.get('access-control-allow-origin')).toBe(extOrigin)
+
+      const extBadRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/upload-cookies', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: extOrigin },
+          body: JSON.stringify({ content: 'invalid' }),
+        })
+      )
+      expect(extBadRes.status).toBe(400)
+      expect(extBadRes.headers.get('access-control-allow-origin')).toBe(extOrigin)
+
+      const extOkRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/upload-cookies', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: extOrigin },
+          body: JSON.stringify({ content: goodCookieText }),
+        })
+      )
+      expect(extOkRes.status).toBe(200)
+      expect(extOkRes.headers.get('access-control-allow-origin')).toBe(extOrigin)
+
+      const extStatusRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/cookies-status', {
+          headers: { Origin: extOrigin },
+        })
+      )
+      expect(extStatusRes.status).toBe(200)
+      expect(extStatusRes.headers.get('access-control-allow-origin')).toBe(extOrigin)
+
       const delCookieRes = await app.handleRequest(
         new Request('http://127.0.0.1/api/settings/cookies', { method: 'DELETE' })
       )

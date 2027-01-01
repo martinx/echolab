@@ -158,7 +158,8 @@ How to use:
   - \`activeTab\`: \`Access the currently active YouTube tab only when the user explicitly clicks the extension icon to import a video.\`
   - \`scripting\`: \`Extract the video's public metadata, chapter timestamps, and English caption track URL from the active YouTube page.\`
   - \`storage\`: \`Save the user's local EchoLab server URL preference (default http://127.0.0.1:5175) in chrome.storage.local.\`
-  - \`host_permissions (https://www.youtube.com/*, http://127.0.0.1/*, http://localhost/*)\`: \`Fetch the English caption file for the active YouTube video and POST the parsed transcript exclusively to the user's local EchoLab server.\`
+  - \`optional_permissions (cookies)\`: \`Requested ONLY when the user explicitly clicks the optional "Sync YouTube Session" button, to forward youtube.com cookies strictly to the user's own local http://127.0.0.1 EchoLab server for offline audio/video caching. Never requested on install and never sent to any external server.\`
+  - \`host_permissions (https://*.youtube.com/*, http://127.0.0.1/*, http://localhost/*)\`: \`Fetch the English caption file for the active YouTube video and communicate exclusively with the user's local EchoLab server.\`
 `
 
 fs.writeFileSync(path.join(outDir, 'STORE_LISTING.md'), listingDoc, 'utf-8')
