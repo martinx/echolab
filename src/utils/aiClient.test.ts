@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { extractJsonObject, makeTermCacheKey } from './aiClient'
+import { extractJsonObject, makeTermCacheKey, mineSliceIdiomsWithAi } from './aiClient'
+import { DEFAULT_SETTINGS } from './storage'
 
 describe('aiClient JSON extraction and cache keys', () => {
   it('parses raw JSON cleanly', () => {
@@ -67,5 +68,34 @@ Hope this helps!`
     expect(kQwen).not.toBe(kGemma)
     expect(kQwen).not.toBe(kEng)
     expect(kQwen).not.toBe(kRevised)
+  })
+
+  it('rejects truncated/incomplete JSON in mineSliceIdiomsWithAi instead of silently caching empty []', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          model: 'qwen3.5:9b',
+          content: '{"expressions":[{"term":"stand up for","zh":"挺身而出","en":"defend',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as unknown as typeof fetch
+
+    try {
+      let threw = false
+      try {
+        await mineSliceIdiomsWithAi({
+          settings: { ...DEFAULT_SETTINGS, aiEnabled: true },
+          sliceText: 'We must stand up for what is right.',
+          existingTerms: [],
+        })
+      } catch {
+        threw = true
+      }
+      expect(threw).toBe(true)
+    } finally {
+      globalThis.fetch = origFetch
+    }
   })
 })

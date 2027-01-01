@@ -1574,7 +1574,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
         const ctrl = new AbortController()
         if (isBackground) activeBgAiControllers.add(ctrl)
-        const timer = setTimeout(() => ctrl.abort(), isBackground ? 45000 : 90000)
+        const timer = setTimeout(() => ctrl.abort(), isBackground ? 90000 : 120000)
         req.signal.addEventListener('abort', () => ctrl.abort())
         try {
           const payload = await readJsonBody(req)
@@ -1619,6 +1619,10 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
               )
             }
             const reader = upstream.body.getReader()
+            const onAbortCancelReader = () => {
+              void reader.cancel().catch(() => {})
+            }
+            ctrl.signal.addEventListener('abort', onAbortCancelReader, { once: true })
             const decoder = new TextDecoder()
             let buf = ''
             let content = ''
@@ -1662,6 +1666,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
                 }
               }
             } finally {
+              ctrl.signal.removeEventListener('abort', onAbortCancelReader)
               reader.releaseLock()
             }
             return jsonResponse({

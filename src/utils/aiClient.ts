@@ -627,29 +627,14 @@ export async function mineSliceIdiomsWithAi(params: {
   priority?: 'background' | 'interactive'
 }): Promise<AiDiscoveredExpression[]> {
   const systemPrompt = [
-    'You are an expert in idiomatic English and Silicon Valley software engineering speech.',
-    'Extract genuinely useful idioms, phrasal verbs, colloquial expressions, and domain metaphors from the transcript excerpt that non-native engineers often miss.',
-    'Only pick expressions that ACTUALLY appear verbatim (or near-verbatim) in the excerpt. Reply ONLY with a valid JSON object.',
+    'Extract 3-4 genuinely idiomatic English phrases, phrasal verbs, or tech slang that appear verbatim in the excerpt.',
+    'Reply ONLY with compact single-line minified JSON (no markdown, no pretty-printing).',
+    'Keep zh concise (<=14 Chinese chars) and en concise (<=8 words).',
   ].join(' ')
 
-  const userPrompt = `Transcript excerpt:
-"${params.sliceText.slice(0, 2600)}"
-
-Already highlighted terms (skip these): ${params.existingTerms.join(', ') || 'none'}
-
-Return ONLY JSON:
-{
-  "expressions": [
-    {
-      "term": "exact phrase from excerpt (1-4 words)",
-      "category": "idiom" | "phrasal" | "tech" | "slang",
-      "zh": "地道中文解释（简短）",
-      "en": "concise English gloss",
-      "whyImportant": "为什么非母语者容易听糊或值得背（15-30字中文）"
-    }
-  ]
-}
-Return 4 to 6 high-value items.`
+  const userPrompt = `Excerpt: "${params.sliceText.slice(0, 1800)}"
+Skip: ${params.existingTerms.join(', ') || 'none'}
+JSON format: {"expressions":[{"term":"exact 1-4 word phrase","category":"idiom|phrasal|tech|slang","zh":"简短中文释义","en":"short gloss"}]}`
 
   const { content } = await callLocalAiChat(
     params.settings,
@@ -658,16 +643,19 @@ Return 4 to 6 high-value items.`
       { role: 'user', content: userPrompt },
     ],
     {
-      temperature: 0.25,
+      temperature: 0.2,
       jsonMode: true,
       signal: params.signal,
       priority: params.priority,
-      maxTokens: 520,
+      maxTokens: 600,
     }
   )
 
   const parsed = extractJsonObject<{ expressions?: Array<Record<string, unknown>> }>(content)
-  const rawList = Array.isArray(parsed?.expressions) ? parsed!.expressions! : []
+  if (!parsed || !Array.isArray(parsed.expressions)) {
+    throw new Error('地道表达 JSON 解析失败（输出不完整），将自动重试。')
+  }
+  const rawList = parsed.expressions
   const existingSet = new Set(params.existingTerms.map((t) => t.toLowerCase()))
 
   const out: AiDiscoveredExpression[] = []
@@ -686,7 +674,7 @@ Return 4 to 6 high-value items.`
       whyImportant: item.whyImportant ? String(item.whyImportant).trim() : undefined,
     })
   }
-  return out.slice(0, 8)
+  return out.slice(0, 6)
 }
 
 /**

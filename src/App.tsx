@@ -243,6 +243,7 @@ export function App() {
     activeSliceId: string | null
     currentLabel: string
     etaText: string
+    stepStartedAt: number | null
     lastError: string | null
   }>({
     running: false,
@@ -252,8 +253,24 @@ export function App() {
     activeSliceId: null,
     currentLabel: '',
     etaText: '',
+    stepStartedAt: null,
     lastError: null,
   })
+  const [preloadElapsedSec, setPreloadElapsedSec] = useState(0)
+
+  // Live 1-second heartbeat while a background AI step is active so the user can always see it ticking
+  useEffect(() => {
+    if (!preloadStatus.running || !preloadStatus.stepStartedAt) {
+      setPreloadElapsedSec(0)
+      return
+    }
+    const update = () => {
+      setPreloadElapsedSec(Math.max(0, Math.floor((Date.now() - preloadStatus.stepStartedAt!) / 1000)))
+    }
+    update()
+    const id = window.setInterval(update, 1000)
+    return () => window.clearInterval(id)
+  }, [preloadStatus.running, preloadStatus.stepStartedAt])
 
   const currentAiProfile = useMemo(
     () => makeAiProfileMeta(settings),
@@ -791,9 +808,9 @@ export function App() {
     let stepAbort: AbortController | null = null
     let consecutiveFailures = 0
     const MAX_CONSECUTIVE_FAILURES = 3
-    const CLIENT_STEP_TIMEOUT_MS = 48_000
-    // Rolling EMA of single LLM call latency (starts conservatively at 8s, adapts after 1st real call)
-    let avgCallMs = 8_000
+    const CLIENT_STEP_TIMEOUT_MS = 95_000
+    // Rolling EMA of single LLM call latency (honest 12s baseline for local 9B, adapts after 1st real call)
+    let avgCallMs = 12_000
     let measuredCalls = 0
 
     const recordCallDuration = (elapsedMs: number) => {
@@ -887,6 +904,7 @@ export function App() {
           activeSliceId: null,
           currentLabel: '',
           etaText: '',
+          stepStartedAt: null,
           lastError: `连续 ${MAX_CONSECUTIVE_FAILURES} 次失败已暂停（${errMsg.slice(0, 48)}），可点下方重试`,
         })
         return 'stop'
@@ -897,7 +915,8 @@ export function App() {
         running: true,
         yielding: false,
         activeSliceId: null,
-        currentLabel: `单步超时/波动，1.5 秒后继续 (${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES})`,
+        stepStartedAt: null,
+        currentLabel: `单步重试中 (${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES}) · ${errMsg.slice(0, 26)}`,
       }))
       await new Promise((r) => window.setTimeout(r, 1500))
       return cancelled ? 'stop' : 'continue'
@@ -957,6 +976,7 @@ export function App() {
               activeSliceId: sl.id,
               currentLabel: `切分 ${sl.startTs} · 提取地道表达`,
               etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx), avgCallMs),
+              stepStartedAt: Date.now(),
               lastError: null,
             })
             const step = createTimedStepController()
@@ -1000,6 +1020,7 @@ export function App() {
                   ? `切分 ${sl.startTs} · 已存表达，准备精讲`
                   : `切分 ${sl.startTs} · 已存地道表达`,
                 etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx + 1), avgCallMs),
+                stepStartedAt: null,
                 lastError: null,
               })
               if (minedItems.length > 0) {
@@ -1041,6 +1062,7 @@ export function App() {
                   activeSliceId: null,
                   currentLabel: `切分 ${sl.startTs} · 预热首句整句拆解`,
                   etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx), avgCallMs),
+                  stepStartedAt: Date.now(),
                   lastError: null,
                 })
                 const step = createTimedStepController()
@@ -1133,6 +1155,7 @@ export function App() {
               activeSliceId: null,
               currentLabel: `切分 ${sl.startTs} · 精讲 ${ci + 1}/${candidates.length}「${cand.term}」`,
               etaText: formatPreloadEta(estimateRemainingCalls(sliceIdx), avgCallMs),
+              stepStartedAt: Date.now(),
               lastError: null,
             })
             const step = createTimedStepController()
@@ -1192,6 +1215,7 @@ export function App() {
           activeSliceId: null,
           currentLabel: savedNow < total ? `已完成 ${savedNow}/${total} 段` : '',
           etaText: savedNow < total ? formatPreloadEta(estimateRemainingCalls(sliceIdx + 1), avgCallMs) : '',
+          stepStartedAt: null,
           lastError: null,
         })
       }
@@ -1206,6 +1230,7 @@ export function App() {
           activeSliceId: null,
           currentLabel: '',
           etaText: '',
+          stepStartedAt: null,
           lastError: null,
         })
       }
@@ -1226,6 +1251,7 @@ export function App() {
               activeSliceId: null,
               currentLabel: '',
               etaText: '',
+              stepStartedAt: null,
             }
           : prev
       )
@@ -2460,7 +2486,7 @@ export function App() {
                           <Loader2 size={11} className="spin inline-icon" />{' '}
                           {preloadStatus.yielding
                             ? preloadStatus.currentLabel
-                            : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices}${preloadStatus.etaText ? ` · ${preloadStatus.etaText}` : ''} · ${preloadStatus.currentLabel}`}
+                            : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices}${preloadStatus.etaText ? ` · ${preloadStatus.etaText}` : ''} · ${preloadStatus.currentLabel}${preloadStatus.stepStartedAt && preloadElapsedSec > 0 ? ` (${preloadElapsedSec}s)` : ''}`}
                         </span>
                       ) : preloadStatus.lastError ? (
                         <span className="sidebar-ai-warn">{preloadStatus.lastError}</span>
