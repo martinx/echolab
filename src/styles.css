@@ -745,6 +745,8 @@ button {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .icon-btn {
@@ -1096,6 +1098,7 @@ button {
 .lib-card-top {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 8px;
 }
 
@@ -1103,6 +1106,8 @@ button {
   font-size: 14px;
   font-weight: 700;
   color: #f8fafc;
+  min-width: 0;
+  flex: 1;
 }
 
 .lib-meta {
@@ -2288,6 +2293,9 @@ button {
   font-size: 11px;
   padding: 2px 7px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: none;
 }
 
 .tiny-action-btn:hover:not(:disabled) {

@@ -60,6 +60,145 @@ const ACCENT_SUGGESTIONS = [
   'EU / International English',
 ]
 
+/**
+ * Dynamically fills the full available row width with as many filter pills as fit on 1 line,
+ * collapsing only genuinely overflowing pills behind a compact `+N` expand toggle.
+ */
+function SingleRowFilterBar({
+  label,
+  items,
+  selected,
+  expanded,
+  onSelect,
+  onToggleExpand,
+}: {
+  label: string
+  items: string[]
+  selected: string
+  expanded: boolean
+  onSelect: (value: string) => void
+  onToggleExpand: () => void
+}) {
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const measureRef = useRef<HTMLDivElement | null>(null)
+  const [fitCount, setFitCount] = useState<number>(items.length)
+
+  useEffect(() => {
+    const compute = () => {
+      const row = rowRef.current
+      const measure = measureRef.current
+      if (!row || !measure) return
+      const available = row.clientWidth
+      if (available <= 0) return
+
+      const labelEl = measure.querySelector('[data-measure-label]') as HTMLElement | null
+      const pillEls = Array.from(measure.querySelectorAll('[data-measure-pill]')) as HTMLElement[]
+      const gap = 5
+      const labelW = (labelEl?.offsetWidth ?? 44) + gap
+      const expandBtnReserve = 56 // space for "+N" pill when overflow occurs
+
+      // First check if ALL pills fit on 1 row without any "+N" button
+      let totalAll = labelW
+      for (let i = 0; i < pillEls.length; i += 1) {
+        totalAll += pillEls[i].offsetWidth + (i > 0 ? gap : 0)
+      }
+      if (totalAll <= available) {
+        setFitCount(items.length)
+        return
+      }
+
+      // Otherwise pack as many pills as fit alongside the "+N" button
+      let used = labelW
+      let count = 0
+      for (let i = 0; i < pillEls.length; i += 1) {
+        const w = pillEls[i].offsetWidth + (i > 0 ? gap : 0)
+        if (used + w + gap + expandBtnReserve <= available) {
+          used += w
+          count += 1
+        } else {
+          break
+        }
+      }
+      setFitCount(Math.max(2, count))
+    }
+
+    compute()
+    const observer = new ResizeObserver(compute)
+    if (rowRef.current) observer.observe(rowRef.current)
+    return () => observer.disconnect()
+  }, [items, expanded])
+
+  const visibleItems = useMemo(() => {
+    if (expanded || fitCount >= items.length) return items
+    const base = items.slice(0, fitCount)
+    if (selected !== '全部' && !base.includes(selected)) {
+      return [...base.slice(0, Math.max(1, fitCount - 1)), selected]
+    }
+    return base
+  }, [items, expanded, fitCount, selected])
+
+  const hiddenCount = Math.max(0, items.length - visibleItems.length)
+
+  return (
+    <div ref={rowRef} className={`filter-group ${expanded ? '' : 'filter-group-single'}`} style={{ position: 'relative' }}>
+      <span className="filter-label">{label}</span>
+      {visibleItems.map((item) => (
+        <button
+          key={item}
+          type="button"
+          className={selected === item ? 'pill active' : 'pill'}
+          onClick={() => onSelect(item)}
+        >
+          {item}
+        </button>
+      ))}
+      {(hiddenCount > 0 || expanded) && items.length > fitCount && (
+        <button
+          type="button"
+          className="pill pill-expand-btn"
+          onClick={onToggleExpand}
+          title={expanded ? `收起更多${label.replace('：', '')}` : `展开其余 ${hiddenCount} 项`}
+        >
+          {expanded ? (
+            <>
+              <ChevronUp size={12} /> 收起
+            </>
+          ) : (
+            <>
+              <Plus size={11} /> {hiddenCount}
+            </>
+          )}
+        </button>
+      )}
+      {/* Offscreen measurement strip to pack the exact full row width */}
+      <div
+        ref={measureRef}
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          visibility: 'hidden',
+          pointerEvents: 'none',
+          top: 0,
+          left: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 5,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <span data-measure-label className="filter-label">
+          {label}
+        </span>
+        {items.map((item) => (
+          <span key={item} data-measure-pill className="pill">
+            {item}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function LibraryModal({
   open,
   videos,
@@ -173,26 +312,6 @@ export function LibraryModal({
       .map(([k]) => k)
     return ['全部', ...sorted]
   }, [videos])
-
-  const visibleAccents = useMemo(() => {
-    const MAX_COLLAPSED = 4 // '全部' + top 3 accents
-    if (expandAccents || allAccents.length <= MAX_COLLAPSED) return allAccents
-    const base = allAccents.slice(0, MAX_COLLAPSED)
-    if (accentFilter !== '全部' && !base.includes(accentFilter)) {
-      return [...base.slice(0, MAX_COLLAPSED - 1), accentFilter]
-    }
-    return base
-  }, [allAccents, expandAccents, accentFilter])
-
-  const visibleTags = useMemo(() => {
-    const MAX_COLLAPSED = 6 // '全部' + top 5 tags
-    if (expandTags || allTags.length <= MAX_COLLAPSED) return allTags
-    const base = allTags.slice(0, MAX_COLLAPSED)
-    if (tagFilter !== '全部' && !base.includes(tagFilter)) {
-      return [...base.slice(0, MAX_COLLAPSED - 1), tagFilter]
-    }
-    return base
-  }, [allTags, expandTags, tagFilter])
 
   const accentSuggestions = useMemo(() => {
     const s = new Set<string>(ACCENT_SUGGESTIONS)
@@ -504,66 +623,22 @@ export function LibraryModal({
             </div>
 
             <div className="lib-filters">
-              <div className={`filter-group ${expandAccents ? '' : 'filter-group-single'}`}>
-                <span className="filter-label">口音：</span>
-                {visibleAccents.map((a) => (
-                  <button
-                    key={a}
-                    className={accentFilter === a ? 'pill active' : 'pill'}
-                    onClick={() => setAccentFilter(a)}
-                  >
-                    {a}
-                  </button>
-                ))}
-                {allAccents.length > 4 && (
-                  <button
-                    type="button"
-                    className="pill pill-expand-btn"
-                    onClick={() => setExpandAccents((v) => !v)}
-                    title={expandAccents ? '收起更多口音' : `展开全部 ${allAccents.length - 1} 种口音`}
-                  >
-                    {expandAccents ? (
-                      <>
-                        <ChevronUp size={12} /> 收起
-                      </>
-                    ) : (
-                      <>
-                        <Plus size={11} /> {allAccents.length - visibleAccents.length}
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
-              <div className={`filter-group ${expandTags ? '' : 'filter-group-single'}`}>
-                <span className="filter-label">主题：</span>
-                {visibleTags.map((t) => (
-                  <button
-                    key={t}
-                    className={tagFilter === t ? 'pill active' : 'pill'}
-                    onClick={() => setTagFilter(t)}
-                  >
-                    {t}
-                  </button>
-                ))}
-                {allTags.length > 6 && (
-                  <button
-                    type="button"
-                    className="pill pill-expand-btn"
-                    onClick={() => setExpandTags((v) => !v)}
-                    title={expandTags ? '收起更多主题' : `展开全部 ${allTags.length - 1} 个主题`}
-                  >
-                    {expandTags ? (
-                      <>
-                        <ChevronUp size={12} /> 收起
-                      </>
-                    ) : (
-                      <>
-                        <Plus size={11} /> {allTags.length - visibleTags.length}
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
+              <SingleRowFilterBar
+                label="口音："
+                items={allAccents}
+                selected={accentFilter}
+                expanded={expandAccents}
+                onSelect={setAccentFilter}
+                onToggleExpand={() => setExpandAccents((v) => !v)}
+              />
+              <SingleRowFilterBar
+                label="主题："
+                items={allTags}
+                selected={tagFilter}
+                expanded={expandTags}
+                onSelect={setTagFilter}
+                onToggleExpand={() => setExpandTags((v) => !v)}
+              />
             </div>
 
             <div className="lib-grid">

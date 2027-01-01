@@ -862,6 +862,7 @@ export function App() {
                 sliceText: slicePlainText,
                 existingTerms: staticExprs.map((e) => e.term),
                 signal: stepAbort.signal,
+                priority: 'background',
               })
               if (cancelled) return
               saveCachedSliceIdioms(targetVideoId, sl.id, minedItems, targetSettings, slicePlainText)
@@ -947,6 +948,7 @@ export function App() {
                   sentence: leadSeg.text,
                   surroundingContext: slicePlainText.slice(0, 600),
                   signal: stepAbort.signal,
+                  priority: 'background',
                 })
                 if (cancelled) return
                 saveCachedSentenceAnalysis(
@@ -1046,6 +1048,7 @@ export function App() {
               sentence: cand.seg.text,
               surroundingContext: slicePlainText.slice(0, 600),
               signal: stepAbort.signal,
+              priority: 'background',
             })
             if (cancelled) return
             saveCachedTermAnalysis(

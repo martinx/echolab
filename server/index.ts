@@ -367,6 +367,16 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
   const distDir = path.resolve(rootDir, 'dist')
   const inFlightTts = new Map<string, Promise<Buffer>>()
   const inFlightWarmup = new Map<string, Promise<{ ok: boolean; error?: string }>>()
+  // Track in-flight background AI requests so foreground clicks or newer background jobs
+  // immediately preempt & cancel them instead of piling up on Ollama's single GPU slot (-np 1).
+  const activeBgAiControllers = new Set<AbortController>()
+
+  function preemptBackgroundAiRequests() {
+    for (const bgCtrl of activeBgAiControllers) {
+      bgCtrl.abort()
+    }
+    activeBgAiControllers.clear()
+  }
 
   let edgeDaemonProc: ChildProcess | null = null
   let edgeDaemonPort: number | null = null
@@ -1026,9 +1036,15 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         const isOllamaProvider =
           payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434|host\.docker\.internal:11434/i.test(baseUrl)
         const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
+        const isBackground = req.headers.get('x-echolab-priority') === 'background'
+        const maxTokens = Math.max(200, Math.min(1536, Math.round(Number(payload.maxTokens) || 768)))
+
+        // Always preempt any previous background Ollama stream so single-slot GPU stays responsive
+        preemptBackgroundAiRequests()
 
         const ctrl = new AbortController()
-        const timer = setTimeout(() => ctrl.abort(), 120000)
+        if (isBackground) activeBgAiControllers.add(ctrl)
+        const timer = setTimeout(() => ctrl.abort(), isBackground ? 45000 : 90000)
         req.signal.addEventListener('abort', () => ctrl.abort())
 
         let upstream: Response
@@ -1042,6 +1058,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
               keep_alive: '30m',
               options: {
                 temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+                num_predict: maxTokens,
               },
             }
             if (isThinkingModel) nativeBody.think = false
@@ -1059,6 +1076,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
               model,
               messages,
               temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+              max_tokens: maxTokens,
               stream: true,
             }
             if (payload.jsonMode) reqBody.response_format = { type: 'json_object' }
@@ -1071,6 +1089,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           }
         } catch (e) {
           clearTimeout(timer)
+          activeBgAiControllers.delete(ctrl)
           return jsonResponse(
             {
               ok: false,
@@ -1082,6 +1101,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
         if (!upstream.ok || !upstream.body) {
           clearTimeout(timer)
+          activeBgAiControllers.delete(ctrl)
           const text = await upstream.text().catch(() => '')
           return jsonResponse(
             { ok: false, error: `AI 模型流式调用失败 (HTTP ${upstream.status})：${text.slice(0, 260)}` },
@@ -1145,12 +1165,14 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
               }
             } finally {
               clearTimeout(timer)
+              activeBgAiControllers.delete(ctrl)
               controller.close()
             }
           },
           cancel() {
             ctrl.abort()
             clearTimeout(timer)
+            activeBgAiControllers.delete(ctrl)
             void reader.cancel().catch(() => {})
           },
         })
@@ -1167,8 +1189,13 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
 
       if (pathname === '/api/ai/chat') {
         if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const isBackground = req.headers.get('x-echolab-priority') === 'background'
+        // Preempt any stale background request before starting so Ollama's -np 1 slot never piles up
+        preemptBackgroundAiRequests()
+
         const ctrl = new AbortController()
-        const timer = setTimeout(() => ctrl.abort(), 120000)
+        if (isBackground) activeBgAiControllers.add(ctrl)
+        const timer = setTimeout(() => ctrl.abort(), isBackground ? 45000 : 90000)
         req.signal.addEventListener('abort', () => ctrl.abort())
         try {
           const payload = await readJsonBody(req)
@@ -1182,16 +1209,19 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           const isOllamaProvider =
             payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434|host\.docker\.internal:11434/i.test(baseUrl)
           const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
+          const maxTokens = Math.max(200, Math.min(1536, Math.round(Number(payload.maxTokens) || 768)))
 
           if (isOllamaProvider) {
             const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
+            // Stream internally so aborting `ctrl` immediately cancels Metal GPU generation in Ollama
             const nativeBody: Record<string, unknown> = {
               model,
               messages,
-              stream: false,
+              stream: true,
               keep_alive: '30m',
               options: {
                 temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+                num_predict: maxTokens,
               },
             }
             if (isThinkingModel) nativeBody.think = false
@@ -1202,21 +1232,63 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
               body: JSON.stringify(nativeBody),
               signal: ctrl.signal,
             })
-            if (!upstream.ok) {
+            if (!upstream.ok || !upstream.body) {
               const text = await upstream.text().catch(() => '')
               return jsonResponse(
                 { ok: false, error: `Ollama 模型调用失败 (HTTP ${upstream.status})：${text.slice(0, 260)}` },
-                upstream.status
+                upstream.status || 502
               )
             }
-            const json = (await upstream.json()) as {
-              message?: { content?: string }
-              model?: string
+            const reader = upstream.body.getReader()
+            const decoder = new TextDecoder()
+            let buf = ''
+            let content = ''
+            let resolvedModel = model
+            try {
+              while (true) {
+                if (ctrl.signal.aborted) {
+                  await reader.cancel().catch(() => {})
+                  return jsonResponse({ ok: false, error: '请求已取消或被前台任务抢占' }, 499)
+                }
+                const { value, done } = await reader.read()
+                if (done) break
+                buf += decoder.decode(value, { stream: true })
+                const lines = buf.split('\n')
+                buf = lines.pop() ?? ''
+                for (const line of lines) {
+                  const trimmed = line.trim()
+                  if (!trimmed) continue
+                  try {
+                    const obj = JSON.parse(trimmed) as {
+                      message?: { content?: string }
+                      model?: string
+                    }
+                    if (obj.model) resolvedModel = obj.model
+                    if (obj.message?.content) content += obj.message.content
+                  } catch {
+                    // ignore partial line
+                  }
+                }
+              }
+              if (buf.trim()) {
+                try {
+                  const obj = JSON.parse(buf.trim()) as {
+                    message?: { content?: string }
+                    model?: string
+                  }
+                  if (obj.model) resolvedModel = obj.model
+                  if (obj.message?.content) content += obj.message.content
+                } catch {
+                  // ignore
+                }
+              }
+            } finally {
+              reader.releaseLock()
             }
             return jsonResponse({
               ok: true,
-              content: json.message?.content ?? '',
-              model: json.model || model,
+              content,
+              model: resolvedModel,
             })
           }
 
@@ -1226,6 +1298,7 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             model,
             messages,
             temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+            max_tokens: maxTokens,
             stream: false,
           }
           if (payload.jsonMode) reqBody.response_format = { type: 'json_object' }
@@ -1252,16 +1325,20 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             model: json.model || model,
           })
         } catch (e) {
-          const status = e instanceof HttpError ? e.status : 502
+          const isAbort = e instanceof Error && e.name === 'AbortError'
+          const status = e instanceof HttpError ? e.status : isAbort ? 504 : 502
           return jsonResponse(
             {
               ok: false,
-              error: `连接模型服务超时或失败（请确认 Ollama 正在运行）：${e instanceof Error ? e.message : String(e)}`,
+              error: isAbort
+                ? '本地模型生成超时或被前台任务抢占，请稍后重试'
+                : `连接模型服务超时或失败（请确认 Ollama 正在运行）：${e instanceof Error ? e.message : String(e)}`,
             },
             status
           )
         } finally {
           clearTimeout(timer)
+          activeBgAiControllers.delete(ctrl)
         }
       }
 

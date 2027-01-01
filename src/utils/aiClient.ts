@@ -270,11 +270,20 @@ export async function warmupLocalAiModel(settings: AppSettings): Promise<void> {
 async function callLocalAiChat(
   settings: AppSettings,
   messages: Array<{ role: 'system' | 'user'; content: string }>,
-  opts: { temperature?: number; jsonMode?: boolean; signal?: AbortSignal } = {}
+  opts: {
+    temperature?: number
+    jsonMode?: boolean
+    signal?: AbortSignal
+    priority?: 'background' | 'interactive'
+    maxTokens?: number
+  } = {}
 ): Promise<{ content: string; model: string }> {
   const res = await fetch('/api/ai/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-EchoLab-Priority': opts.priority || 'interactive',
+    },
     signal: opts.signal,
     body: JSON.stringify({
       provider: settings.aiProvider,
@@ -284,6 +293,7 @@ async function callLocalAiChat(
       messages,
       temperature: opts.temperature ?? 0.25,
       jsonMode: opts.jsonMode ?? true,
+      maxTokens: opts.maxTokens ?? 768,
     }),
   })
   const data = (await res.json()) as {
@@ -305,12 +315,17 @@ async function callLocalAiChatStream(
     temperature?: number
     jsonMode?: boolean
     signal?: AbortSignal
+    priority?: 'background' | 'interactive'
+    maxTokens?: number
     onAccumulated?: (fullText: string, model: string) => void
   } = {}
 ): Promise<{ content: string; model: string }> {
   const res = await fetch('/api/ai/chat/stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-EchoLab-Priority': opts.priority || 'interactive',
+    },
     signal: opts.signal,
     body: JSON.stringify({
       provider: settings.aiProvider,
@@ -320,6 +335,7 @@ async function callLocalAiChatStream(
       messages,
       temperature: opts.temperature ?? 0.25,
       jsonMode: opts.jsonMode ?? true,
+      maxTokens: opts.maxTokens ?? 768,
     }),
   })
 
@@ -397,6 +413,7 @@ export async function analyzeTermWithAi(params: {
   sentence: string
   surroundingContext?: string
   signal?: AbortSignal
+  priority?: 'background' | 'interactive'
   onPartial?: (partial: AiTermAnalysis) => void
 }): Promise<AiTermAnalysis> {
   const englishOnly = params.settings.aiLanguageMode === 'english'
@@ -484,6 +501,8 @@ Provide 2 items in nativeAlternatives and 1-3 items in sentenceIdioms.`
         temperature: 0.25,
         jsonMode: true,
         signal: params.signal,
+        priority: params.priority,
+        maxTokens: 768,
       })
 
   const parsed = extractJsonObject<Partial<AiTermAnalysis>>(content)
@@ -605,6 +624,7 @@ export async function mineSliceIdiomsWithAi(params: {
   sliceText: string
   existingTerms: string[]
   signal?: AbortSignal
+  priority?: 'background' | 'interactive'
 }): Promise<AiDiscoveredExpression[]> {
   const systemPrompt = [
     'You are an expert in idiomatic English and Silicon Valley software engineering speech.',
@@ -637,7 +657,13 @@ Return 4 to 6 high-value items.`
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.25, jsonMode: true }
+    {
+      temperature: 0.25,
+      jsonMode: true,
+      signal: params.signal,
+      priority: params.priority,
+      maxTokens: 820,
+    }
   )
 
   const parsed = extractJsonObject<{ expressions?: Array<Record<string, unknown>> }>(content)
@@ -674,6 +700,7 @@ export async function analyzeSentenceWithAi(params: {
   sentence: string
   surroundingContext?: string
   signal?: AbortSignal
+  priority?: 'background' | 'interactive'
   onPartial?: (partial: AiSentenceAnalysis) => void
 }): Promise<AiSentenceAnalysis> {
   const englishOnly = params.settings.aiLanguageMode === 'english'
@@ -731,6 +758,8 @@ Provide 2-3 items in keyChunks.`
         temperature: 0.25,
         jsonMode: true,
         signal: params.signal,
+        priority: params.priority,
+        maxTokens: 700,
       })
 
   const parsed = extractJsonObject<Partial<AiSentenceAnalysis>>(content)
