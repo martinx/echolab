@@ -639,6 +639,73 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         )
       }
 
+      // 0c. Local YouTube Cookies Upload / Status / Delete (saved strictly inside gitignored data/, never exported)
+      if (pathname === '/api/settings/cookies-status') {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const cookiesPath = path.resolve(rootDir, 'data', 'youtube-cookies.txt')
+        const exists = fs.existsSync(cookiesPath) && fs.statSync(cookiesPath).size > 32
+        return jsonResponse({
+          ok: true,
+          configured: exists,
+          updatedAt: exists ? fs.statSync(cookiesPath).mtimeMs : null,
+        })
+      }
+
+      if (pathname === '/api/settings/cookies') {
+        if (req.method === 'DELETE') {
+          const cookiesPath = path.resolve(rootDir, 'data', 'youtube-cookies.txt')
+          if (fs.existsSync(cookiesPath)) {
+            try {
+              fs.unlinkSync(cookiesPath)
+            } catch {
+              // ignore
+            }
+          }
+          return jsonResponse({ ok: true, configured: false })
+        }
+        return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+      }
+
+      if (pathname === '/api/settings/upload-cookies') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        let text = ''
+        const ct = req.headers.get('content-type') || ''
+        if (ct.includes('multipart/form-data')) {
+          const form = await req.formData()
+          const file = form.get('file')
+          if (!(file instanceof File) || file.size <= 0) {
+            return jsonResponse({ ok: false, error: '请选择导出的 cookies.txt 文件' }, 400)
+          }
+          if (file.size > 2 * 1024 * 1024) {
+            return jsonResponse({ ok: false, error: '文件过大（请确认选择的是纯文本 cookies.txt）' }, 413)
+          }
+          text = await file.text()
+        } else {
+          const payload = await readJsonBody(req, 2 * 1024 * 1024)
+          text = String(payload.content || '')
+        }
+
+        const hasYoutubeCookie =
+          /youtube\.com/i.test(text) &&
+          text.split('\n').some((l) => !l.trim().startsWith('#') && l.includes('\t'))
+        if (!hasYoutubeCookie) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                '该文件看起来不是有效的 YouTube Netscape cookies.txt（请确认是在已登录的 youtube.com 页面点 Export 导出的文件）。',
+            },
+            400
+          )
+        }
+
+        const dataRoot = path.resolve(rootDir, 'data')
+        fs.mkdirSync(dataRoot, { recursive: true })
+        const destPath = path.join(dataRoot, 'youtube-cookies.txt')
+        fs.writeFileSync(destPath, text, { encoding: 'utf-8', mode: 0o600 })
+        return jsonResponse({ ok: true, configured: true })
+      }
+
       // 1. Live Video Catalog & Datasets served straight from SQLite (/data/*)
       if (pathname === '/data/videos.json' && req.method === 'GET') {
         const videos = store.listVideos().map((v) => ({
@@ -746,13 +813,15 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         ]
         if (payload.proxy) args.push('--proxy', String(payload.proxy).trim())
 
-        // Resolve cookies file: explicit setting first, then standard local drop-in paths
+        // Resolve cookies file: explicit setting first, then uploaded data/youtube-cookies.txt & standard drop-in paths
         const homeDir = process.env.HOME || ''
         const candidateCookies = [
           payload.cookiesFile ? String(payload.cookiesFile).trim().replace(/^~\//, `${homeDir}/`) : '',
+          path.join(rootDir, 'data', 'youtube-cookies.txt'),
           path.join(rootDir, 'youtube-cookies.txt'),
           path.join(rootDir, 'cookies.txt'),
           homeDir ? path.join(homeDir, 'Downloads', 'youtube-cookies.txt') : '',
+          homeDir ? path.join(homeDir, 'Downloads', 'www.youtube.com_cookies.txt') : '',
           homeDir ? path.join(homeDir, '.echolab', 'youtube-cookies.txt') : '',
         ].filter(Boolean)
         const resolvedCookiesFile = candidateCookies.find((p) => fs.existsSync(p) && fs.statSync(p).isFile())
@@ -790,8 +859,9 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           return jsonResponse(
             {
               ok: false,
+              needsAuth,
               error: needsAuth
-                ? `当前代理节点触发了 YouTube 登录校验（后台 yt-dlp 无法直接拉取${mediaType === 'video' ? '视频' : '音频'}）。两种办法：① 用常用下载器保存 .mp4 / .m4a 后点「绑定本地」立即可用；② 如需以后永久一键缓存，将导出的 youtube-cookies.txt 放到项目根目录（或「设置 → 视频导入」填入路径）即可。`
+                ? `YouTube 需要验证登录态后才能后台缓存离线${mediaType === 'video' ? '视频' : '音频'}，请按上方引导 3 步完成配置或直接绑定本地文件。`
                 : `缓存本地${mediaType === 'video' ? '视频' : '音频'}失败：${errTail || '未知错误'}`,
             },
             400

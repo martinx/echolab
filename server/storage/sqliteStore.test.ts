@@ -472,6 +472,44 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       )
       expect(afterDelMedia.status).toBe(404)
 
+      // 6b. Local YouTube cookies upload guard, status & delete cleanup
+      const badCookieForm = new FormData()
+      badCookieForm.append('file', new File(['not a cookie file'], 'random.txt', { type: 'text/plain' }))
+      const badCookieRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/upload-cookies', {
+          method: 'POST',
+          body: badCookieForm,
+        })
+      )
+      expect(badCookieRes.status).toBe(400)
+
+      const goodCookieText =
+        '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tdummy_token_value\n'
+      const goodCookieForm = new FormData()
+      goodCookieForm.append(
+        'file',
+        new File([goodCookieText], 'www.youtube.com_cookies.txt', { type: 'text/plain' })
+      )
+      const goodCookieRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/upload-cookies', {
+          method: 'POST',
+          body: goodCookieForm,
+        })
+      )
+      expect(goodCookieRes.status).toBe(200)
+      const stRes = await app.handleRequest(new Request('http://127.0.0.1/api/settings/cookies-status'))
+      const stJson = (await stRes.json()) as { configured?: boolean }
+      expect(stJson.configured).toBe(true)
+
+      const delCookieRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/settings/cookies', { method: 'DELETE' })
+      )
+      expect(delCookieRes.status).toBe(200)
+      const stAfter = (await (
+        await app.handleRequest(new Request('http://127.0.0.1/api/settings/cookies-status'))
+      ).json()) as { configured?: boolean }
+      expect(stAfter.configured).toBe(false)
+
       // 7. Delete video cascades cleanly
       const delOk = await app.handleRequest(
         new Request('http://127.0.0.1/api/videos/delete', {

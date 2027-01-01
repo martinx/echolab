@@ -53,6 +53,8 @@ interface Props {
 
 const CHROME_STORE_URL =
   'https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl'
+const COOKIES_EXPORTER_EXT_URL =
+  'https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc'
 
 const ACCENT_SUGGESTIONS = [
   'US English',
@@ -237,6 +239,13 @@ export function LibraryModal({
   const [packMsg, setPackMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [packImporting, setPackImporting] = useState(false)
   const [mediaBusyId, setMediaBusyId] = useState<string | null>(null)
+  const [cookiesUploading, setCookiesUploading] = useState(false)
+  const [mediaAuthGuide, setMediaAuthGuide] = useState<{
+    videoId: string
+    youtubeId: string
+    title: string
+    mediaType: 'audio' | 'video'
+  } | null>(null)
 
   // One-input automatic import
   const [urlInput, setUrlInput] = useState('')
@@ -521,9 +530,46 @@ export function LibraryModal({
     }
   }
 
-  async function handleCacheYoutubeMedia(videoId: string, mediaType: 'audio' | 'video') {
+  async function handleUploadCookiesAndRetry(file: File) {
+    const guide = mediaAuthGuide
+    setCookiesUploading(true)
+    setPackMsg(null)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const res = await fetch('/api/settings/upload-cookies', {
+        method: 'POST',
+        body: form,
+      })
+      const data = (await res.json()) as { ok?: boolean; error?: string }
+      if (!res.ok || !data.ok) {
+        setPackMsg({ ok: false, text: data.error || '导入 cookies.txt 失败，请确认文件格式正确。' })
+        return
+      }
+      setMediaAuthGuide(null)
+      setPackMsg({
+        ok: true,
+        text: 'YouTube 登录凭证已安全保存在本机（不会上传或打包），正在自动为你继续缓存离线媒体...',
+      })
+      if (guide) {
+        void handleCacheYoutubeMedia(guide.videoId, guide.youtubeId, guide.title, guide.mediaType)
+      }
+    } catch {
+      setPackMsg({ ok: false, text: '上传 cookies.txt 失败，请检查本地服务是否正在运行。' })
+    } finally {
+      setCookiesUploading(false)
+    }
+  }
+
+  async function handleCacheYoutubeMedia(
+    videoId: string,
+    youtubeId: string,
+    title: string,
+    mediaType: 'audio' | 'video'
+  ) {
     const label = mediaType === 'video' ? '视频 (720p MP4)' : '纯音频 (M4A)'
     setMediaBusyId(videoId)
+    setMediaAuthGuide(null)
     setPackMsg({
       ok: true,
       text: `正在通过 yt-dlp 缓存本地${label}到 data/media/（视频约 1–3 分钟，音频约 15–60 秒）...`,
@@ -541,10 +587,16 @@ export function LibraryModal({
       })
       const data = (await res.json()) as {
         ok?: boolean
+        needsAuth?: boolean
         localMedia?: LocalMediaInfo | null
         error?: string
       }
       if (!res.ok || !data.ok || !data.localMedia) {
+        if (data.needsAuth) {
+          setPackMsg(null)
+          setMediaAuthGuide({ videoId, youtubeId, title, mediaType })
+          return
+        }
         setPackMsg({ ok: false, text: data.error || `缓存本地${label}失败` })
         return
       }
@@ -698,6 +750,135 @@ export function LibraryModal({
                 style={{ marginBottom: 10 }}
               >
                 {packMsg.text}
+              </div>
+            )}
+
+            {mediaAuthGuide && (
+              <div className="auth-wizard" style={{ marginBottom: 12 }}>
+                <div className="auth-wizard-head">
+                  <div>
+                    <strong>
+                      YouTube 需要验证登录态后才能下载离线
+                      {mediaAuthGuide.mediaType === 'video' ? '视频' : '音频'}
+                    </strong>
+                    <div className="muted-sm" style={{ margin: '2px 0 0' }}>
+                      无需命令行、无需找文件夹——直接在网页里按下面任一方案点按钮即可完成《
+                      {mediaAuthGuide.title}》的离线缓存：
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="关闭向导"
+                    onClick={() => setMediaAuthGuide(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div className="auth-wizard-grid">
+                  <div className="wizard-card wizard-card-recommended">
+                    <div className="wizard-card-header">
+                      <span className="wizard-badge wizard-badge-primary">
+                        <Sparkles size={12} /> 推荐 · 一次配置，以后永久一键缓存
+                      </span>
+                      <strong>方案一：3 步上传 YouTube 登录文件（自动续传）</strong>
+                    </div>
+                    <p className="wizard-desc">
+                      凭证仅保存在你本机私有目录（绝不上传云端、绝不进备份），配完一次后，以后所有视频/音频点一下就能直接离线缓存。
+                    </p>
+                    <ol className="wizard-steps">
+                      <li>
+                        <span>安装免费的开源导出小工具（Get cookies.txt LOCALLY）</span>
+                        <a
+                          className="wizard-inline-btn wizard-inline-link"
+                          href={COOKIES_EXPORTER_EXT_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <ExternalLink size={12} /> 打开 Chrome 商店安装 ↗
+                        </a>
+                      </li>
+                      <li>
+                        <span>打开任意已登录的 YouTube 页面 → 点右上角该小工具 → 点「Export」保存 .txt 文件</span>
+                        <a
+                          className="wizard-inline-btn wizard-inline-link"
+                          href={`https://www.youtube.com/watch?v=${mediaAuthGuide.youtubeId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <ExternalLink size={12} /> 打开该 YouTube 视频 ↗
+                        </a>
+                      </li>
+                      <li>
+                        <span>点下方按钮选中刚导出的 .txt 文件，系统将自动配置并立刻开始缓存</span>
+                        <label className="wizard-inline-btn wizard-inline-primary">
+                          {cookiesUploading ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : (
+                            <Upload size={12} />
+                          )}
+                          {cookiesUploading
+                            ? '正在配置并启动缓存...'
+                            : `上传 cookies.txt 并自动缓存${mediaAuthGuide.mediaType === 'video' ? '视频' : '音频'}`}
+                          <input
+                            type="file"
+                            accept=".txt,text/plain"
+                            disabled={cookiesUploading}
+                            hidden
+                            onChange={(e) => {
+                              const f = e.target.files?.[0]
+                              e.target.value = ''
+                              if (f) void handleUploadCookiesAndRetry(f)
+                            }}
+                          />
+                        </label>
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="wizard-card">
+                    <div className="wizard-card-header">
+                      <span className="wizard-badge">免配置 · 直接绑定本地文件</span>
+                      <strong>方案二：选择已下载的 .mp4 / .m4a 文件</strong>
+                    </div>
+                    <p className="wizard-desc">
+                      如果电脑里已经下载好了该视频或音频，直接点下方按钮选中即可立即切到本地离线播放器（断网可用、零缓冲）。
+                    </p>
+                    <ol className="wizard-steps">
+                      <li>
+                        <span>用常用下载工具保存该视频（.mp4）或纯音频（.m4a / .mp3）</span>
+                        <a
+                          className="wizard-inline-btn wizard-inline-link"
+                          href={`https://www.youtube.com/watch?v=${mediaAuthGuide.youtubeId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <ExternalLink size={12} /> 打开原视频页 ↗
+                        </a>
+                      </li>
+                      <li>
+                        <span>点下方按钮直接选中本地文件绑定到本视频</span>
+                        <label className="wizard-inline-btn wizard-inline-primary">
+                          <HardDrive size={12} /> 选择本地 .mp4 / .m4a 立即绑定
+                          <input
+                            type="file"
+                            accept="video/*,audio/*,.mp4,.mov,.mkv,.m4a,.mp3,.webm,.wav,.ogg"
+                            hidden
+                            onChange={(e) => {
+                              const f = e.target.files?.[0]
+                              e.target.value = ''
+                              if (f) {
+                                setMediaAuthGuide(null)
+                                void handleUploadLocalMedia(mediaAuthGuide.videoId, f)
+                              }
+                            }}
+                          />
+                        </label>
+                      </li>
+                    </ol>
+                  </div>
+                </div>
               </div>
             )}
             <div className="lib-search-bar">
@@ -904,7 +1085,7 @@ export function LibraryModal({
                                         title="用本机 yt-dlp 缓存 720p MP4 离线视频到 data/media/（自动复用本地 youtube-cookies.txt）"
                                         onClick={(e) => {
                                           e.stopPropagation()
-                                          void handleCacheYoutubeMedia(v.id, 'video')
+                                          void handleCacheYoutubeMedia(v.id, v.youtubeId, v.title, 'video')
                                         }}
                                       >
                                         {mediaBusyId === v.id ? (
@@ -921,7 +1102,7 @@ export function LibraryModal({
                                         title="用本机 yt-dlp 缓存轻量纯音频 (.m4a) 到 data/media/（1小时约 40MB）"
                                         onClick={(e) => {
                                           e.stopPropagation()
-                                          void handleCacheYoutubeMedia(v.id, 'audio')
+                                          void handleCacheYoutubeMedia(v.id, v.youtubeId, v.title, 'audio')
                                         }}
                                       >
                                         {mediaBusyId === v.id ? (

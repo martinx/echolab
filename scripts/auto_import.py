@@ -427,9 +427,12 @@ def is_auth_required_error(text: str) -> bool:
 
 def find_default_cookies_file() -> str | None:
     candidates = [
+        os.path.join(STUDIO_DIR, "data", "youtube-cookies.txt"),
         os.path.expanduser("~/.config/echolab/youtube-cookies.txt"),
         os.path.join(STUDIO_DIR, "youtube-cookies.txt"),
         os.path.join(STUDIO_DIR, "cookies.txt"),
+        os.path.expanduser("~/Downloads/youtube-cookies.txt"),
+        os.path.expanduser("~/Downloads/www.youtube.com_cookies.txt"),
     ]
     for p in candidates:
         if os.path.isfile(p) and os.path.getsize(p) > 32:
