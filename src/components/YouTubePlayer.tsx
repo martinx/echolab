@@ -1,6 +1,12 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { Globe, HardDrive, Headphones, Pause, Play } from 'lucide-react'
 import type { LocalMediaInfo } from '../types'
+import {
+  evaluatePlaybackTick,
+  shouldSnapToLoopStartOnPlay,
+  type ActiveLoopRange,
+  type OneShotPlaybackRange,
+} from '../utils/playbackLoop'
 import { resolveSupportedPlaybackRate } from '../utils/playbackRate'
 
 export type PlaybackRangeMode = 'sentence' | 'slice' | 'ab'
@@ -13,7 +19,7 @@ export interface YouTubePlayerHandle {
     rate?: number,
     mode?: PlaybackRangeMode
   ) => void
-  setLoop: (loop: boolean) => void
+  clearOneShot: () => void
   seekTo: (sec: number, autoPlay?: boolean) => void
   pause: () => void
   togglePlay: () => void
@@ -27,6 +33,7 @@ interface Props {
   preferLocalMedia?: boolean
   onToggleMediaSource?: () => void
   playbackRate: number
+  activeLoopRange?: ActiveLoopRange | null
   isDemoMode?: boolean
   demoActiveText?: string
   demoPlaying?: boolean
@@ -100,6 +107,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     preferLocalMedia = true,
     onToggleMediaSource,
     playbackRate,
+    activeLoopRange = null,
     isDemoMode = false,
     demoActiveText = '',
     demoPlaying = false,
@@ -118,13 +126,16 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   const useLocalMedia = !isDemoMode && Boolean(localMedia) && preferLocalMedia
   const desiredRateRef = useRef(playbackRate)
   desiredRateRef.current = playbackRate
+  const activeLoopRangeRef = useRef<ActiveLoopRange | null>(activeLoopRange)
+  activeLoopRangeRef.current = activeLoopRange
   const lastRequestedRateAtRef = useRef(0)
-  const rangeRef = useRef<{
-    start: number
-    end: number
-    loop: boolean
-    mode: PlaybackRangeMode
-  } | null>(null)
+  const seekGraceUntilRef = useRef(0)
+  const oneShotRangeRef = useRef<OneShotPlaybackRange | null>(null)
+  const pendingCommandRef = useRef<
+    | { kind: 'playRange'; start: number; end: number; loop: boolean; rate?: number; mode: PlaybackRangeMode }
+    | { kind: 'seekTo'; sec: number; autoPlay: boolean }
+    | null
+  >(null)
   const callbacksRef = useRef({ onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded })
   callbacksRef.current = { onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded }
 
@@ -138,6 +149,26 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     }
   }
 
+  const executeYouTubePlayRange = (
+    p: YTPlayerInstance,
+    start: number,
+    end: number,
+    loop: boolean,
+    rate: number | undefined,
+    mode: PlaybackRangeMode
+  ) => {
+    const nextRate = rate ?? desiredRateRef.current
+    desiredRateRef.current = nextRate
+    const safeEnd = Math.max(start + 0.25, end)
+    // Only non-looping playback (e.g., AB compare or one-shot Play Full Slice) uses oneShotRangeRef.
+    // Looping playback is enforced live from activeLoopRangeRef so refresh / re-click / Play button always loop!
+    oneShotRangeRef.current = loop ? null : { start, end: safeEnd, mode }
+    seekGraceUntilRef.current = Date.now() + 1200
+    p.seekTo(start, true)
+    p.playVideo()
+    applyRateToPlayer(p, nextRate, true)
+  }
+
   // Native local audio/video playback loop & millisecond-precision time reporting (100% offline!)
   useEffect(() => {
     if (!useLocalMedia) return
@@ -145,23 +176,31 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       const el = localMediaElRef.current
       if (!el) return
       const playing = !el.paused && !el.ended
-      let t = el.currentTime || 0
-      const range = rangeRef.current
-      if (range && playing) {
-        if (t < range.start - 1.2 || t > range.end + 1.8) {
-          rangeRef.current = null
-        } else if (t >= range.end) {
-          if (range.loop) {
-            el.currentTime = range.start
-            t = range.start
-          } else {
-            rangeRef.current = null
-            el.pause()
-            callbacksRef.current.onRangeEnded?.()
-          }
-        }
+      const now = Date.now()
+      const t = el.currentTime || 0
+
+      const action = evaluatePlaybackTick({
+        currentTime: t,
+        isPlaying: playing,
+        nowMs: now,
+        seekGraceUntilMs: seekGraceUntilRef.current,
+        oneShotRange: oneShotRangeRef.current,
+        activeLoopRange: activeLoopRangeRef.current,
+      })
+
+      if (action.kind === 'clear_one_shot') {
+        oneShotRangeRef.current = null
+      } else if (action.kind === 'end_one_shot') {
+        oneShotRangeRef.current = null
+        el.pause()
+        callbacksRef.current.onRangeEnded?.()
+      } else if (action.kind === 'seek_loop') {
+        seekGraceUntilRef.current = now + 700
+        el.currentTime = action.seekTo
+        if (el.paused) void el.play().catch(() => {})
       }
-      callbacksRef.current.onTimeUpdate?.(t, playing)
+
+      callbacksRef.current.onTimeUpdate?.(action.reportTime, playing)
     }, 60)
     return () => window.clearInterval(timer)
   }, [useLocalMedia, localMedia?.url])
@@ -192,13 +231,45 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         events: {
           onReady: () => {
             readyRef.current = true
-            applyRateToPlayer(playerRef.current, desiredRateRef.current, true)
+            const p = playerRef.current
+            if (!p) return
+            applyRateToPlayer(p, desiredRateRef.current, true)
+            // Replay any playRange/seekTo clicked while the YouTube iframe was still booting after refresh
+            const pending = pendingCommandRef.current
+            pendingCommandRef.current = null
+            if (pending?.kind === 'playRange') {
+              executeYouTubePlayRange(p, pending.start, pending.end, pending.loop, pending.rate, pending.mode)
+            } else if (pending?.kind === 'seekTo') {
+              oneShotRangeRef.current = null
+              seekGraceUntilRef.current = Date.now() + 1200
+              p.seekTo(pending.sec, true)
+              if (pending.autoPlay) p.playVideo()
+              else p.pauseVideo()
+            }
           },
           onStateChange: (e) => {
             const playing = e.data === window.YT?.PlayerState.PLAYING
-            if (playing) {
+            const ended = e.data === window.YT?.PlayerState.ENDED
+            const p = playerRef.current
+            if (playing && p) {
               // Re-apply rate on PLAYING because YouTube resets rate to 1x on initial buffer/seek
-              applyRateToPlayer(playerRef.current, desiredRateRef.current, true)
+              applyRateToPlayer(p, desiredRateRef.current, true)
+              // If user clicked YouTube's native Play button while a loop mode is selected and playhead is outside/at end
+              const loopRange = activeLoopRangeRef.current
+              if (
+                !oneShotRangeRef.current &&
+                loopRange &&
+                Date.now() >= seekGraceUntilRef.current &&
+                shouldSnapToLoopStartOnPlay(p.getCurrentTime?.() ?? 0, loopRange)
+              ) {
+                seekGraceUntilRef.current = Date.now() + 1200
+                p.seekTo(loopRange.start, true)
+              }
+            } else if (ended && p && !oneShotRangeRef.current && activeLoopRangeRef.current) {
+              // If the active loop range is at the very end of the video, loop smoothly instead of stopping!
+              seekGraceUntilRef.current = Date.now() + 1200
+              p.seekTo(activeLoopRangeRef.current.start, true)
+              p.playVideo()
             }
             callbacksRef.current.onPlayingChange?.(playing)
           },
@@ -221,10 +292,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       if (!p || !readyRef.current) return
       const state = p.getPlayerState?.()
       const playing = state === window.YT?.PlayerState.PLAYING
-      let t = p.getCurrentTime?.() ?? 0
+      const now = Date.now()
+      const t = p.getCurrentTime?.() ?? 0
 
       // Guard against YouTube silently dropping playbackRate back to 1x right after seek/buffer
-      if (playing && Date.now() - lastRequestedRateAtRef.current <= 1200) {
+      if (playing && now - lastRequestedRateAtRef.current <= 1200) {
         const expected = resolveSupportedPlaybackRate(
           desiredRateRef.current,
           p.getAvailablePlaybackRates?.()
@@ -234,26 +306,29 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         }
       }
 
-      const range = rangeRef.current
-      if (range && playing) {
-        // If the user manually scrubbed YouTube's timeline outside the active range, release the range lock
-        if (t < range.start - 1.2 || t > range.end + 1.8) {
-          rangeRef.current = null
-        } else if (t >= range.end) {
-          if (range.loop) {
-            // Seek back BEFORE reporting time so the transcript highlight never flickers to the next sentence
-            p.seekTo(range.start, true)
-            t = range.start
-          } else {
-            rangeRef.current = null
-            p.pauseVideo()
-            callbacksRef.current.onRangeEnded?.()
-          }
-        }
+      const action = evaluatePlaybackTick({
+        currentTime: t,
+        isPlaying: playing,
+        nowMs: now,
+        seekGraceUntilMs: seekGraceUntilRef.current,
+        oneShotRange: oneShotRangeRef.current,
+        activeLoopRange: activeLoopRangeRef.current,
+      })
+
+      if (action.kind === 'clear_one_shot') {
+        oneShotRangeRef.current = null
+      } else if (action.kind === 'end_one_shot') {
+        oneShotRangeRef.current = null
+        p.pauseVideo()
+        callbacksRef.current.onRangeEnded?.()
+      } else if (action.kind === 'seek_loop') {
+        // Set grace window + seek back BEFORE reporting time so highlight never flickers!
+        seekGraceUntilRef.current = now + 900
+        p.seekTo(action.seekTo, true)
       }
 
-      callbacksRef.current.onTimeUpdate?.(t, playing)
-    }, 100)
+      callbacksRef.current.onTimeUpdate?.(action.reportTime, playing)
+    }, 80)
 
     return () => {
       cancelled = true
@@ -287,36 +362,35 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       }
       const nextRate = rate ?? desiredRateRef.current
       desiredRateRef.current = nextRate
+      const safeEnd = Math.max(start + 0.25, end)
       if (useLocalMedia) {
         const el = localMediaElRef.current
         if (!el) return
-        rangeRef.current = { start, end: Math.max(start + 0.25, end), loop, mode }
+        oneShotRangeRef.current = loop ? null : { start, end: safeEnd, mode }
+        seekGraceUntilRef.current = Date.now() + 900
         el.currentTime = start
         el.playbackRate = nextRate
         void el.play().catch(() => {})
         return
       }
       const p = playerRef.current
-      if (!p || !readyRef.current) return
-      // Preserve sub-second precision (minimum 0.25s instead of forcing 1.0s)
-      rangeRef.current = { start, end: Math.max(start + 0.25, end), loop, mode }
-      p.seekTo(start, true)
-      p.playVideo()
-      // Apply rate AFTER seekTo/playVideo so YouTube doesn't reset it during seek buffering
-      applyRateToPlayer(p, nextRate, true)
-    },
-    setLoop(loop) {
-      // P1-02: immediately update active sentence-loop behavior mid-playback without affecting slice/AB playback
-      if (rangeRef.current && rangeRef.current.mode === 'sentence') {
-        rangeRef.current = { ...rangeRef.current, loop }
+      if (!p || !readyRef.current) {
+        pendingCommandRef.current = { kind: 'playRange', start, end: safeEnd, loop, rate: nextRate, mode }
+        return
       }
+      pendingCommandRef.current = null
+      executeYouTubePlayRange(p, start, safeEnd, loop, nextRate, mode)
+    },
+    clearOneShot() {
+      oneShotRangeRef.current = null
     },
     seekTo(sec, autoPlay = true) {
       if (isDemoMode) return
       if (useLocalMedia) {
         const el = localMediaElRef.current
         if (!el) return
-        rangeRef.current = null
+        oneShotRangeRef.current = null
+        seekGraceUntilRef.current = Date.now() + 900
         el.currentTime = sec
         el.playbackRate = desiredRateRef.current
         if (autoPlay) void el.play().catch(() => {})
@@ -324,14 +398,19 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         return
       }
       const p = playerRef.current
-      if (!p || !readyRef.current) return
-      rangeRef.current = null
+      if (!p || !readyRef.current) {
+        pendingCommandRef.current = { kind: 'seekTo', sec, autoPlay }
+        return
+      }
+      pendingCommandRef.current = null
+      oneShotRangeRef.current = null
+      seekGraceUntilRef.current = Date.now() + 1200
       p.seekTo(sec, true)
       if (autoPlay) p.playVideo()
       else p.pauseVideo()
     },
     pause() {
-      rangeRef.current = null
+      oneShotRangeRef.current = null
       if (useLocalMedia) {
         localMediaElRef.current?.pause()
         return
@@ -347,6 +426,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
         const el = localMediaElRef.current
         if (!el) return
         if (el.paused) {
+          const loopRange = activeLoopRangeRef.current
+          if (!oneShotRangeRef.current && loopRange && shouldSnapToLoopStartOnPlay(el.currentTime || 0, loopRange)) {
+            seekGraceUntilRef.current = Date.now() + 900
+            el.currentTime = loopRange.start
+          }
           el.playbackRate = desiredRateRef.current
           void el.play().catch(() => {})
         } else {
@@ -359,6 +443,15 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       if (p.getPlayerState() === window.YT?.PlayerState.PLAYING) {
         p.pauseVideo()
       } else {
+        const loopRange = activeLoopRangeRef.current
+        if (
+          !oneShotRangeRef.current &&
+          loopRange &&
+          shouldSnapToLoopStartOnPlay(p.getCurrentTime?.() ?? 0, loopRange)
+        ) {
+          seekGraceUntilRef.current = Date.now() + 1200
+          p.seekTo(loopRange.start, true)
+        }
         p.playVideo()
       }
     },
@@ -422,9 +515,32 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
             onLoadedMetadata={(e) => {
               e.currentTarget.playbackRate = desiredRateRef.current
             }}
-            onPlay={() => callbacksRef.current.onPlayingChange?.(true)}
+            onPlay={(e) => {
+              const el = e.currentTarget
+              const loopRange = activeLoopRangeRef.current
+              if (
+                !oneShotRangeRef.current &&
+                loopRange &&
+                Date.now() >= seekGraceUntilRef.current &&
+                shouldSnapToLoopStartOnPlay(el.currentTime || 0, loopRange)
+              ) {
+                seekGraceUntilRef.current = Date.now() + 900
+                el.currentTime = loopRange.start
+              }
+              callbacksRef.current.onPlayingChange?.(true)
+            }}
             onPause={() => callbacksRef.current.onPlayingChange?.(false)}
-            onEnded={() => callbacksRef.current.onPlayingChange?.(false)}
+            onEnded={(e) => {
+              const el = e.currentTarget
+              const loopRange = activeLoopRangeRef.current
+              if (!oneShotRangeRef.current && loopRange) {
+                seekGraceUntilRef.current = Date.now() + 900
+                el.currentTime = loopRange.start
+                void el.play().catch(() => {})
+                return
+              }
+              callbacksRef.current.onPlayingChange?.(false)
+            }}
             onRateChange={(e) => {
               const r = e.currentTarget.playbackRate
               if (Number.isFinite(r) && Math.abs(r - desiredRateRef.current) > 0.01) {

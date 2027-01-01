@@ -21,6 +21,7 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  Repeat1,
   RotateCcw,
   Search,
   Settings,
@@ -85,6 +86,7 @@ import {
 } from './utils/asyncGuard'
 import { lookupEnglishWord } from './utils/dictionary'
 import { upsertDiscoveredExpressions } from './utils/lexicon'
+import { resolveActiveLoopRange, type LoopMode } from './utils/playbackLoop'
 import { findSegmentAtTime, shouldSyncSubtitleAtTime } from './utils/syncTime'
 import { buildSlicesFromSegments, formatSliceDurationLabel } from './utils/transcriptParser'
 import { playNaturalSpeech, setActiveSpeechPlaybackRate } from './utils/ttsPlayer'
@@ -95,12 +97,14 @@ import {
   loadCompletedSlices,
   loadCustomVideoDataset,
   loadCustomVideosMeta,
+  loadPlaybackPrefs,
   loadSettings,
   loadWordbook,
   loadWordGroups,
   resolveNextActiveVideoAfterDelete,
   saveCompletedSlices,
   saveCustomVideo,
+  savePlaybackPrefs,
   saveSettings,
   saveWordbook,
   saveWordGroups,
@@ -202,8 +206,8 @@ export function App() {
   const [activeSegId, setActiveSegId] = useState<string>('')
 
   const [playbackRate, setPlaybackRate] = useState<number>(() => loadSettings().defaultPlaybackRate)
-  const [loopSentence, setLoopSentence] = useState<boolean>(() => loadSettings().defaultLoopSentence)
-  const [blindMode, setBlindMode] = useState<boolean>(() => loadSettings().defaultBlindMode)
+  const [loopMode, setLoopMode] = useState<LoopMode>(() => loadPlaybackPrefs().loopMode)
+  const [blindMode, setBlindMode] = useState<boolean>(() => loadPlaybackPrefs().blindMode)
   const [revealedSegIds, setRevealedSegIds] = useState<Record<string, boolean>>({})
   const [isPlaying, setIsPlaying] = useState<boolean>(false)
   const [preferLocalMedia, setPreferLocalMedia] = useState<boolean>(true)
@@ -436,10 +440,15 @@ export function App() {
     if (!res.ok && res.error) setStorageError(res.error)
   }, [completedSlices])
 
-  // P1-02: Toggling L updates the active sentence loop immediately mid-playback
+  // Persist active loop mode (off/sentence/slice) and blind listening mode across page refreshes
   useEffect(() => {
-    playerRef.current?.setLoop(loopSentence)
-  }, [loopSentence])
+    savePlaybackPrefs({ loopMode, blindMode })
+  }, [loopMode, blindMode])
+
+  // P1-02: Toggling loop mode immediately cancels any conflicting one-shot range mid-playback
+  useEffect(() => {
+    playerRef.current?.clearOneShot()
+  }, [loopMode])
 
   // Pre-warm local Ollama model in unified memory (keep_alive: 30m) so first AI click has 0s cold-load delay
   useEffect(() => {
@@ -565,6 +574,11 @@ export function App() {
     activeSegId,
     sliceSegments,
   ])
+
+  const activeLoopRange = useMemo(
+    () => resolveActiveLoopRange(loopMode, activeSegment, activeSlice),
+    [loopMode, activeSegment, activeSlice]
+  )
 
   const sliceExpressions = useMemo(() => {
     const seen = new Set<string>()
@@ -1640,17 +1654,24 @@ export function App() {
     (seg: Segment, onEnded?: () => void) => {
       setActiveSegId(seg.id)
       lastPlayerTimeRef.current = seg.start
-      seekGuardUntilRef.current = Date.now() + 750
+      seekGuardUntilRef.current = Date.now() + 1100
       if (dataset?.id === 'demo-welcome') {
         void handleDemoSpeakSegment(seg, onEnded)
         return
       }
       rangeEndCallbackRef.current = onEnded ?? null
-      const mode = onEnded ? 'ab' : 'sentence'
-      const shouldLoop = onEnded ? false : loopSentence
-      playerRef.current?.playRange(seg.start, seg.end, shouldLoop, playbackRate, mode)
+      if (onEnded) {
+        playerRef.current?.playRange(seg.start, seg.end, false, playbackRate, 'ab')
+        return
+      }
+      if (loopMode === 'slice' && activeSlice) {
+        playerRef.current?.playRange(seg.start, activeSlice.end, true, playbackRate, 'slice')
+        return
+      }
+      const shouldLoop = loopMode === 'sentence'
+      playerRef.current?.playRange(seg.start, seg.end, shouldLoop, playbackRate, 'sentence')
     },
-    [dataset?.id, handleDemoSpeakSegment, loopSentence, playbackRate]
+    [dataset?.id, handleDemoSpeakSegment, loopMode, activeSlice, playbackRate]
   )
 
   const jumpToSegmentById = useCallback(
@@ -1666,30 +1687,46 @@ export function App() {
       if (sl) setActiveSliceId(sl.id)
       setActiveSegId(segId)
       lastPlayerTimeRef.current = seg.start
-      seekGuardUntilRef.current = Date.now() + 750
+      seekGuardUntilRef.current = Date.now() + 1100
       if (dataset.id === 'demo-welcome') {
         void handleDemoSpeakSegment(seg)
         return
       }
       rangeEndCallbackRef.current = null
-      playerRef.current?.playRange(seg.start, seg.end, loopSentence, playbackRate, 'sentence')
+      if (loopMode === 'slice' && sl) {
+        playerRef.current?.playRange(seg.start, sl.end, true, playbackRate, 'slice')
+        return
+      }
+      playerRef.current?.playRange(
+        seg.start,
+        seg.end,
+        loopMode === 'sentence',
+        playbackRate,
+        'sentence'
+      )
     },
-    [activeVideoId, dataset, segMap, effectiveSlices, handleDemoSpeakSegment, loopSentence, playbackRate]
+    [activeVideoId, dataset, segMap, effectiveSlices, handleDemoSpeakSegment, loopMode, playbackRate]
   )
 
   const playFullSlice = useCallback(() => {
     if (!activeSlice) return
     if (activeSlice.segmentIds[0]) setActiveSegId(activeSlice.segmentIds[0])
     lastPlayerTimeRef.current = activeSlice.start
-    seekGuardUntilRef.current = Date.now() + 750
+    seekGuardUntilRef.current = Date.now() + 1100
     if (dataset?.id === 'demo-welcome') {
       const firstSeg = activeSlice.segmentIds[0] ? segMap.get(activeSlice.segmentIds[0]) : null
       void handleDemoSpeakSegment(firstSeg ?? activeSegment)
       return
     }
     rangeEndCallbackRef.current = null
-    playerRef.current?.playRange(activeSlice.start, activeSlice.end, false, playbackRate, 'slice')
-  }, [activeSlice, dataset?.id, segMap, handleDemoSpeakSegment, activeSegment, playbackRate])
+    playerRef.current?.playRange(
+      activeSlice.start,
+      activeSlice.end,
+      loopMode === 'slice',
+      playbackRate,
+      'slice'
+    )
+  }, [activeSlice, dataset?.id, segMap, handleDemoSpeakSegment, activeSegment, loopMode, playbackRate])
 
   // Follow YouTube playback time & manual scrubber drags across ALL speeds (0.5x–1.5x)
   const handlePlayerTimeUpdate = useCallback(
@@ -1774,7 +1811,10 @@ export function App() {
         playSegment(activeSegment)
       } else if (e.key.toLowerCase() === 'l') {
         e.preventDefault()
-        setLoopSentence((v) => !v)
+        setLoopMode((v) => (v === 'sentence' ? 'off' : 'sentence'))
+      } else if (e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        setLoopMode((v) => (v === 'slice' ? 'off' : 'slice'))
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault()
         setBlindMode((v) => !v)
@@ -2018,7 +2058,7 @@ export function App() {
       }
       setSettings(merged)
       setPlaybackRate(merged.defaultPlaybackRate)
-      setLoopSentence(merged.defaultLoopSentence)
+      setLoopMode(merged.defaultLoopSentence ? 'sentence' : 'off')
       setBlindMode(merged.defaultBlindMode)
     }
     if (Array.isArray(payload.wordGroups) && payload.wordGroups.length > 0) {
@@ -2559,6 +2599,7 @@ export function App() {
                 preferLocalMedia={preferLocalMedia}
                 onToggleMediaSource={() => setPreferLocalMedia((v) => !v)}
                 playbackRate={playbackRate}
+                activeLoopRange={activeLoopRange}
                 isDemoMode={dataset.id === 'demo-welcome'}
                 demoActiveText={activeSegment?.text || ''}
                 demoPlaying={demoPlaying}
@@ -2615,11 +2656,50 @@ export function App() {
                   </div>
 
                   <button
-                    className={loopSentence ? 'btn btn-toggle active' : 'btn btn-toggle'}
-                    onClick={() => setLoopSentence((v) => !v)}
-                    title="单句循环 (快捷键 L)"
+                    className={loopMode === 'sentence' ? 'btn btn-toggle active' : 'btn btn-toggle'}
+                    onClick={() => {
+                      const next: LoopMode = loopMode === 'sentence' ? 'off' : 'sentence'
+                      setLoopMode(next)
+                      if (next === 'sentence' && activeSegment && isPlaying) {
+                        playerRef.current?.playRange(
+                          activeSegment.start,
+                          activeSegment.end,
+                          true,
+                          playbackRate,
+                          'sentence'
+                        )
+                      }
+                    }}
+                    title="单句循环：反复精听当前选中句，刷新与重播均自动保持 (快捷键 L)"
                   >
-                    <Repeat size={14} /> 单句循环 (L)
+                    <Repeat1 size={14} /> 单句循环 (L)
+                  </button>
+
+                  <button
+                    className={loopMode === 'slice' ? 'btn btn-toggle active' : 'btn btn-toggle'}
+                    onClick={() => {
+                      const next: LoopMode = loopMode === 'slice' ? 'off' : 'slice'
+                      setLoopMode(next)
+                      if (next === 'slice' && activeSlice) {
+                        if (isPlaying) {
+                          playerRef.current?.clearOneShot()
+                        } else {
+                          if (activeSlice.segmentIds[0]) setActiveSegId(activeSlice.segmentIds[0])
+                          lastPlayerTimeRef.current = activeSlice.start
+                          seekGuardUntilRef.current = Date.now() + 1100
+                          playerRef.current?.playRange(
+                            activeSlice.start,
+                            activeSlice.end,
+                            true,
+                            playbackRate,
+                            'slice'
+                          )
+                        }
+                      }
+                    }}
+                    title="切片循环：整段反复循环播放，最适合配合盲听磨耳朵 (快捷键 S)"
+                  >
+                    <Repeat size={14} /> 切片循环 (S)
                   </button>
 
                   <button
@@ -2628,10 +2708,10 @@ export function App() {
                       setBlindMode((v) => !v)
                       setRevealedSegIds({})
                     }}
-                    title="遮罩字幕练盲听 (快捷键 M)"
+                    title="盲听模式：隐藏全部字幕与表达剧透，可逐句偷看验证 (快捷键 M)"
                   >
                     {blindMode ? <EyeOff size={14} /> : <Eye size={14} />}
-                    {blindMode ? '盲听遮罩开 (M)' : '盲听遮罩 (M)'}
+                    {blindMode ? '盲听开 (M)' : '盲听 (M)'}
                   </button>
                 </div>
               </div>
@@ -2663,101 +2743,112 @@ export function App() {
 
             <div
               className={`slice-expr-bar ${
-                sliceExpressions.length === 0 && aiSliceIdioms.length === 0 ? 'slice-expr-bar-compact' : ''
+                blindMode || (sliceExpressions.length === 0 && aiSliceIdioms.length === 0)
+                  ? 'slice-expr-bar-compact'
+                  : ''
               }`}
             >
-              <span className="bar-label">
-                <Filter size={13} /> 本段地道表达
-                {sliceExpressions.length + aiSliceIdioms.length > 0
-                  ? ` (${sliceExpressions.length + aiSliceIdioms.length})`
-                  : ''}
-                ：
-              </span>
-              {sliceExpressions.length === 0 &&
-                aiSliceIdioms.length === 0 &&
-                !miningSliceIdioms &&
-                preloadStatus.activeSliceId !== activeSlice?.id && (
-                  <span className="muted-sm" style={{ margin: 0 }}>
-                    本段暂无预置词库命中
-                  </span>
-                )}
-              {sliceExpressions.map((ex) => (
-                <button
-                  key={ex.term}
-                  className={`expr-chip ${CATEGORY_META[ex.category].cls} ${
-                    inspected?.term.toLowerCase() === ex.term.toLowerCase() ? 'selected' : ''
-                  }`}
-                  onClick={() => inspectExpression(ex)}
-                >
-                  {ex.term} <span className="chip-zh">({ex.zh.split('/')[0].trim()})</span>
-                </button>
-              ))}
-              {aiSliceIdioms.map((aiEx) => (
-                <button
-                  key={`ai-${aiEx.term}`}
-                  className={`expr-chip expr-chip-ai ${CATEGORY_META[aiEx.category].cls} ${
-                    inspected?.term.toLowerCase() === aiEx.term.toLowerCase() ? 'selected' : ''
-                  }`}
-                  title={aiEx.whyImportant || aiEx.en || aiEx.zh}
-                  onClick={() => {
-                    const rx = new RegExp(
-                      `\\b${aiEx.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
-                      'i'
-                    )
-                    const occSegs = dataset.segments.filter((s) => rx.test(s.text)).slice(0, 30)
-                    const base = occSegs.length
-                      ? occSegs
-                      : sliceSegments.filter((s) =>
-                          s.text.toLowerCase().includes(aiEx.term.toLowerCase())
-                        )
-                    const occs = (base.length ? base : activeSegment ? [activeSegment] : []).map(
-                      (s) => ({
-                        segId: s.id,
-                        ts: s.ts,
-                        start: s.start,
-                        speaker: s.speaker,
-                        chapter: s.chapter,
-                        text: s.text,
-                      })
-                    )
-                    inspectExpression({
-                      term: aiEx.term,
-                      category: aiEx.category,
-                      zh: aiEx.zh,
-                      en: aiEx.en,
-                      count: occs.length,
-                      occurrences: occs,
-                    })
-                  }}
-                >
-                  ✦ {aiEx.term} <span className="chip-zh">({aiEx.zh.split('/')[0].trim()})</span>
-                </button>
-              ))}
-              {preloadStatus.running && preloadStatus.activeSliceId === activeSlice?.id && !miningSliceIdioms ? (
-                <span className="btn-ai-mine btn-ai-mine-bg">
-                  <Loader2 size={12} className="spin" /> 后台提取中...
+              {blindMode ? (
+                <span className="muted-sm" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <EyeOff size={13} className="brand-icon" />
+                  盲听模式已开启：已隐藏本段字幕与地道表达剧透（可搭配「切片循环」或「单句循环」磨耳朵，按 M 或点单句「偷看本句」核对）
                 </span>
               ) : (
-                <button
-                  type="button"
-                  className="btn-ai-mine"
-                  disabled={miningSliceIdioms}
-                  onClick={() => void handleMineSliceIdioms()}
-                  title={`用本机 ${settings.aiModel} 扫描本段字幕，提取隐藏地道表达`}
-                >
-                  {miningSliceIdioms ? (
-                    <Loader2 size={12} className="spin" />
+                <>
+                  <span className="bar-label">
+                    <Filter size={13} /> 本段地道表达
+                    {sliceExpressions.length + aiSliceIdioms.length > 0
+                      ? ` (${sliceExpressions.length + aiSliceIdioms.length})`
+                      : ''}
+                    ：
+                  </span>
+                  {sliceExpressions.length === 0 &&
+                    aiSliceIdioms.length === 0 &&
+                    !miningSliceIdioms &&
+                    preloadStatus.activeSliceId !== activeSlice?.id && (
+                      <span className="muted-sm" style={{ margin: 0 }}>
+                        本段暂无预置词库命中
+                      </span>
+                    )}
+                  {sliceExpressions.map((ex) => (
+                    <button
+                      key={ex.term}
+                      className={`expr-chip ${CATEGORY_META[ex.category].cls} ${
+                        inspected?.term.toLowerCase() === ex.term.toLowerCase() ? 'selected' : ''
+                      }`}
+                      onClick={() => inspectExpression(ex)}
+                    >
+                      {ex.term} <span className="chip-zh">({ex.zh.split('/')[0].trim()})</span>
+                    </button>
+                  ))}
+                  {aiSliceIdioms.map((aiEx) => (
+                    <button
+                      key={`ai-${aiEx.term}`}
+                      className={`expr-chip expr-chip-ai ${CATEGORY_META[aiEx.category].cls} ${
+                        inspected?.term.toLowerCase() === aiEx.term.toLowerCase() ? 'selected' : ''
+                      }`}
+                      title={aiEx.whyImportant || aiEx.en || aiEx.zh}
+                      onClick={() => {
+                        const rx = new RegExp(
+                          `\\b${aiEx.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+                          'i'
+                        )
+                        const occSegs = dataset.segments.filter((s) => rx.test(s.text)).slice(0, 30)
+                        const base = occSegs.length
+                          ? occSegs
+                          : sliceSegments.filter((s) =>
+                              s.text.toLowerCase().includes(aiEx.term.toLowerCase())
+                            )
+                        const occs = (base.length ? base : activeSegment ? [activeSegment] : []).map(
+                          (s) => ({
+                            segId: s.id,
+                            ts: s.ts,
+                            start: s.start,
+                            speaker: s.speaker,
+                            chapter: s.chapter,
+                            text: s.text,
+                          })
+                        )
+                        inspectExpression({
+                          term: aiEx.term,
+                          category: aiEx.category,
+                          zh: aiEx.zh,
+                          en: aiEx.en,
+                          count: occs.length,
+                          occurrences: occs,
+                        })
+                      }}
+                    >
+                      ✦ {aiEx.term} <span className="chip-zh">({aiEx.zh.split('/')[0].trim()})</span>
+                    </button>
+                  ))}
+                  {preloadStatus.running && preloadStatus.activeSliceId === activeSlice?.id && !miningSliceIdioms ? (
+                    <span className="btn-ai-mine btn-ai-mine-bg">
+                      <Loader2 size={12} className="spin" /> 后台提取中...
+                    </span>
                   ) : (
-                    <Bot size={12} />
+                    <button
+                      type="button"
+                      className="btn-ai-mine"
+                      disabled={miningSliceIdioms}
+                      onClick={() => void handleMineSliceIdioms()}
+                      title={`用本机 ${settings.aiModel} 扫描本段字幕，提取隐藏地道表达`}
+                    >
+                      {miningSliceIdioms ? (
+                        <Loader2 size={12} className="spin" />
+                      ) : (
+                        <Bot size={12} />
+                      )}
+                      {miningSliceIdioms
+                        ? '本机模型提取中...'
+                        : aiSliceIdioms.length > 0
+                          ? '重新提取'
+                          : 'AI 提取本段表达'}
+                    </button>
                   )}
-                  {miningSliceIdioms
-                    ? '本机模型提取中...'
-                    : aiSliceIdioms.length > 0
-                      ? '重新提取'
-                      : 'AI 提取本段表达'}
-                </button>
+                  {miningSliceErr && <span className="mine-err">{miningSliceErr}</span>}
+                </>
               )}
-              {miningSliceErr && <span className="mine-err">{miningSliceErr}</span>}
             </div>
 
             {/* Interactive Sentences with Click-Any-Word Token Bar on Active Row */}
@@ -2856,6 +2947,7 @@ export function App() {
               settings={settings}
               speechLang={settings.speechLang}
               abPauseMs={settings.abPauseMs}
+              blindMaskActive={Boolean(blindMode && activeSegment && !revealedSegIds[activeSegment.id])}
               onPlayOriginal={(seg, onEnded) => playSegment(seg, onEnded)}
               onPauseOriginal={() => playerRef.current?.pause()}
             />
@@ -2965,9 +3057,15 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onChangeSettings={(next) => {
           setSettings(next)
-          setPlaybackRate(next.defaultPlaybackRate)
-          setLoopSentence(next.defaultLoopSentence)
-          setBlindMode(next.defaultBlindMode)
+          if (next.defaultPlaybackRate !== settings.defaultPlaybackRate) {
+            setPlaybackRate(next.defaultPlaybackRate)
+          }
+          if (next.defaultLoopSentence !== settings.defaultLoopSentence) {
+            setLoopMode(next.defaultLoopSentence ? 'sentence' : 'off')
+          }
+          if (next.defaultBlindMode !== settings.defaultBlindMode) {
+            setBlindMode(next.defaultBlindMode)
+          }
         }}
         onAddGroup={handleAddWordGroup}
         onRenameGroup={handleRenameGroup}

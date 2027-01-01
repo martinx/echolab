@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import type { VideoDataset, VideoMeta } from '../types'
 import {
   DEFAULT_SETTINGS,
+  loadPlaybackPrefs,
   resolveNextActiveVideoAfterDelete,
   sanitizeSettingsForBackup,
   saveCustomVideo,
+  savePlaybackPrefs,
   saveWordbook,
   validateBackupPayload,
 } from './storage'
@@ -140,5 +142,25 @@ describe('storage durability & backup sanitization (P0-02, P0-03)', () => {
     expect(resolveNextActiveVideoAfterDelete([v2], 'vidA', 'vidA')).toBe('vidB')
     // Deleting last video returns empty string
     expect(resolveNextActiveVideoAfterDelete([], 'vidA', 'vidA')).toBe('')
+  })
+
+  it('persists loopMode (sentence/slice/off) and blindMode cleanly across page reloads', () => {
+    installMockStorage()
+    expect(loadPlaybackPrefs(DEFAULT_SETTINGS)).toEqual({
+      loopMode: 'sentence',
+      blindMode: false,
+    })
+
+    savePlaybackPrefs({ loopMode: 'slice', blindMode: true })
+    expect(loadPlaybackPrefs(DEFAULT_SETTINGS)).toEqual({
+      loopMode: 'slice',
+      blindMode: true,
+    })
+
+    savePlaybackPrefs({ loopMode: 'off', blindMode: false })
+    expect(loadPlaybackPrefs(DEFAULT_SETTINGS)).toEqual({
+      loopMode: 'off',
+      blindMode: false,
+    })
   })
 })

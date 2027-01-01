@@ -51,6 +51,7 @@ interface Props {
   settings: AppSettings
   speechLang: 'en-US' | 'en-GB' | 'en-IN'
   abPauseMs: number
+  blindMaskActive?: boolean
   onPlayOriginal: (seg: Segment, onEnded?: () => void) => void
   onPauseOriginal: () => void
 }
@@ -63,6 +64,7 @@ export function RecorderPanel({
   settings,
   speechLang,
   abPauseMs,
+  blindMaskActive = false,
   onPlayOriginal,
   onPauseOriginal,
 }: Props) {
@@ -297,7 +299,9 @@ export function RecorderPanel({
 
       {practiceMode === 'shadow' ? (
         <>
-          <div className="rec-target-preview">{segment.text}</div>
+          <div className={`rec-target-preview ${blindMaskActive ? 'blurred' : ''}`}>
+            {blindMaskActive ? '盲听模式已开启：原句已隐藏（点左侧「偷看本句」或按 M 揭晓）' : segment.text}
+          </div>
 
           <div className="rec-actions-grid">
             {!recording ? (

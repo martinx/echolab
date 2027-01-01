@@ -1,9 +1,11 @@
 import type { AppSettings, CustomWordGroup, VideoDataset, VideoMeta, WordbookEntry } from '../types'
+import type { LoopMode, PlaybackPrefs } from './playbackLoop'
 import { resolveSupportedPlaybackRate } from './playbackRate'
 
 const WORDBOOK_KEY = 'echolab_wordbook_v1'
 const WORD_GROUPS_KEY = 'echolab_word_groups_v1'
 const SETTINGS_KEY = 'echolab_settings_v1'
+const PLAYBACK_PREFS_KEY = 'echolab_playback_prefs_v1'
 const PROGRESS_KEY = 'echolab_completed_slices_v1'
 const CUSTOM_VIDEOS_META_KEY = 'echolab_custom_videos_meta_v1'
 const CUSTOM_VIDEO_DATA_PREFIX = 'echolab_custom_video_data_v1_'
@@ -278,6 +280,31 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(settings: AppSettings): StorageWriteResult {
   return safeSetItem(SETTINGS_KEY, JSON.stringify(settings))
+}
+
+export function loadPlaybackPrefs(fallbackSettings?: AppSettings): PlaybackPrefs {
+  const base = fallbackSettings ?? loadSettings()
+  const fallback: PlaybackPrefs = {
+    loopMode: base.defaultLoopSentence ? 'sentence' : 'off',
+    blindMode: Boolean(base.defaultBlindMode),
+  }
+  try {
+    const raw = localStorage.getItem(PLAYBACK_PREFS_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<{ loopMode: string; blindMode: unknown }>
+    const loopMode: LoopMode =
+      parsed.loopMode === 'sentence' || parsed.loopMode === 'slice' || parsed.loopMode === 'off'
+        ? parsed.loopMode
+        : fallback.loopMode
+    const blindMode = typeof parsed.blindMode === 'boolean' ? parsed.blindMode : fallback.blindMode
+    return { loopMode, blindMode }
+  } catch {
+    return fallback
+  }
+}
+
+export function savePlaybackPrefs(prefs: PlaybackPrefs): StorageWriteResult {
+  return safeSetItem(PLAYBACK_PREFS_KEY, JSON.stringify(prefs))
 }
 
 export function normalizeWordbookEntry(raw: Partial<WordbookEntry>): WordbookEntry {
