@@ -11,6 +11,7 @@ import {
   Minimize2,
   PanelRight,
   Play,
+  RefreshCw,
   Send,
   Sparkles,
   Square,
@@ -26,6 +27,7 @@ import type {
   TutorMessage,
   TutorThread,
 } from '../types'
+import { fetchAvailableAiModels } from '../utils/aiClient'
 import { getAiAssistantLabel } from '../utils/storage'
 import {
   buildTutorAnchorKey,
@@ -175,6 +177,8 @@ export function TutorPanel({
 
   const [input, setInput] = useState('')
   const [deepThink, setDeepThink] = useState(false)
+  const [selectedModel, setSelectedModel] = useState<string>(settings.aiModel)
+  const [availableModels, setAvailableModels] = useState<string[]>([])
   const [streaming, setStreaming] = useState(false)
   const [streamingText, setStreamingText] = useState('')
   const [streamingModel, setStreamingModel] = useState('')
@@ -209,6 +213,41 @@ export function TutorPanel({
     }, 200)
     return () => window.clearInterval(id)
   }, [streaming, streamStartedAt])
+
+  // Sync default selected model whenever global default changes (keeps 9b default; 4b only on demand)
+  useEffect(() => {
+    setSelectedModel(settings.aiModel)
+  }, [settings.aiModel])
+
+  // Auto-populate installed non-embedding models for 1-click on-demand switching in Tutor header
+  useEffect(() => {
+    if (!settings.aiEnabled) return
+    if (settings.aiProvider === 'openai-compat' && !settings.aiApiKey.trim()) return
+    let cancelled = false
+    fetchAvailableAiModels({ baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey })
+      .then((res) => {
+        if (cancelled || !res.ok || !res.models) return
+        const chatIds = res.models.filter((m) => !m.isEmbedding).map((m) => m.id)
+        setAvailableModels(chatIds)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [settings.aiEnabled, settings.aiProvider, settings.aiBaseUrl, settings.aiApiKey])
+
+  const effectiveModel = selectedModel || settings.aiModel
+  const modelOptions = useMemo(() => {
+    const list: string[] = []
+    const add = (m?: string) => {
+      const clean = String(m || '').trim()
+      if (clean && !list.includes(clean)) list.push(clean)
+    }
+    add(settings.aiModel)
+    for (const id of availableModels) add(id)
+    add(selectedModel)
+    return list
+  }, [settings.aiModel, availableModels, selectedModel])
 
   useEffect(() => {
     return () => {
@@ -275,14 +314,18 @@ export function TutorPanel({
     setErrorMsg(null)
     setStreaming(true)
     setStreamingText('')
-    setStreamingModel(settings.aiModel)
+    setStreamingModel(effectiveModel)
     setStreamStartedAt(Date.now())
     setStreamElapsedMs(0)
     setStreamTtftMs(null)
 
     try {
+      const effectiveSettings: AppSettings =
+        effectiveModel && effectiveModel !== settings.aiModel
+          ? { ...settings, aiModel: effectiveModel }
+          : settings
       const res = await streamTutorReply({
-        settings,
+        settings: effectiveSettings,
         anchor: targetAnchor,
         history: baseHistory,
         userQuestion: cleanQ,
@@ -360,11 +403,28 @@ export function TutorPanel({
       <div className="tutor-top-bar">
         <div
           className="tutor-top-title"
-          title={`底层引擎：${settings.aiModel || '未配置'} · 上下文自动挂载，所有追问与耗时自动存入本机 SQLite`}
+          title={`默认引擎：${settings.aiModel || '未配置'}；可按需在此临时切换其他已装模型（如高速轻量模型），不影响全局默认设置`}
         >
           <Sparkles size={13} className="accent-icon" />
           <span>向 {aiLabel} 随时追问</span>
-          <span className="tutor-model-badge">{settings.aiModel || 'AI'}</span>
+          {modelOptions.length > 1 ? (
+            <select
+              className="tutor-model-select"
+              value={effectiveModel}
+              disabled={streaming}
+              title="按需临时切换本轮追问模型（默认保持全局主力模型，不影响后台备课）"
+              onChange={(e) => setSelectedModel(e.target.value)}
+            >
+              {modelOptions.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                  {m === settings.aiModel ? ' (默认)' : ''}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="tutor-model-badge">{effectiveModel || 'AI'}</span>
+          )}
         </div>
         <div className="tutor-top-actions">
           {currentThread && messages.length > 0 && (
@@ -602,6 +662,20 @@ export function TutorPanel({
                     {cardMsgIds[msg.id] ? <Check size={11} /> : <Layers size={11} />}
                     {cardMsgIds[msg.id] ? '已进闪卡' : '转闪卡'}
                   </button>
+
+                  {prevQuestion && !streaming && (
+                    <button
+                      type="button"
+                      className="tutor-act-btn"
+                      title={`用当前选中的模型 (${effectiveModel}) 重新回答这一题，方便对比效果`}
+                      onClick={() => void sendPrompt(prevQuestion)}
+                    >
+                      <RefreshCw size={11} />
+                      {msg.model && msg.model !== effectiveModel
+                        ? `用 ${effectiveModel} 重答`
+                        : '重答'}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

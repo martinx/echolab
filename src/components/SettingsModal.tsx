@@ -156,10 +156,10 @@ export function SettingsModal({
     const list =
       settings.aiProvider === 'ollama'
         ? [
-            { id: 'qwen3.5:9b', label: 'qwen3.5:9b（本机 24GB 推荐）' },
+            { id: 'qwen3.5:9b', label: 'qwen3.5:9b（本机 24GB 主力推荐）' },
+            { id: 'qwen3.5:4b', label: 'qwen3.5:4b（轻量极速追问）' },
             { id: 'qwen3:8b', label: 'qwen3:8b（轻量快速）' },
             { id: 'qwen3:14b', label: 'qwen3:14b（深度理解）' },
-            { id: 'qwen2.5:7b', label: 'qwen2.5:7b（高速双语）' },
             { id: 'gemma3:12b', label: 'gemma3:12b（纯英直觉推荐）' },
             { id: 'llama3.1:8b', label: 'llama3.1:8b（英文均衡）' },
           ]
