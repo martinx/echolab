@@ -521,14 +521,19 @@ export function LibraryModal({
     }
   }
 
-  async function handleCacheYoutubeAudio(videoId: string) {
+  async function handleCacheYoutubeMedia(videoId: string, mediaType: 'audio' | 'video') {
+    const label = mediaType === 'video' ? '视频 (720p MP4)' : '纯音频 (M4A)'
     setMediaBusyId(videoId)
-    setPackMsg({ ok: true, text: '正在通过 yt-dlp 缓存纯音频到本地 data/media/（约 15–60 秒）...' })
+    setPackMsg({
+      ok: true,
+      text: `正在通过 yt-dlp 缓存本地${label}到 data/media/（视频约 1–3 分钟，音频约 15–60 秒）...`,
+    })
     try {
       const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/media/cache`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          mediaType,
           proxy: settings.importProxy,
           cookies: settings.importCookiesBrowser,
           cookiesFile: settings.importCookiesFile,
@@ -540,17 +545,17 @@ export function LibraryModal({
         error?: string
       }
       if (!res.ok || !data.ok || !data.localMedia) {
-        setPackMsg({ ok: false, text: data.error || '缓存本地音频失败' })
+        setPackMsg({ ok: false, text: data.error || `缓存本地${label}失败` })
         return
       }
       onLocalMediaChanged?.(videoId, data.localMedia)
       const mb = (data.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)
       setPackMsg({
         ok: true,
-        text: `已缓存本地离线音频（${mb} MB），该视频已实现 100% 离线播放！`,
+        text: `已缓存本地离线${data.localMedia.kind === 'video' ? '视频' : '音频'}（${mb} MB），该视频已实现 100% 离线播放！`,
       })
     } catch {
-      setPackMsg({ ok: false, text: '缓存本地音频失败，请确认本机已安装 yt-dlp 或直接绑定本地文件。' })
+      setPackMsg({ ok: false, text: `缓存本地${label}失败，请确认本机已安装 yt-dlp 或直接绑定本地文件。` })
     } finally {
       setMediaBusyId(null)
     }
@@ -856,7 +861,7 @@ export function LibraryModal({
                                       onClick={(e) => e.stopPropagation()}
                                       title={`已绑定本地离线${v.localMedia.kind === 'video' ? '视频' : '音频'} (${(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`}
                                     >
-                                      <HardDrive size={11} /> 离线{(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(0)}MB
+                                      <HardDrive size={11} /> 离线{v.localMedia.kind === 'video' ? '视频' : '音频'} {(v.localMedia.sizeBytes / (1024 * 1024)).toFixed(0)}MB
                                       <button
                                         type="button"
                                         className="inline-x-btn"
@@ -871,7 +876,7 @@ export function LibraryModal({
                                     <>
                                       <label
                                         className="tiny-action-btn"
-                                        title="直接选择本地 .mp4 / .m4a / .mp3 文件绑定离线播放（断网可用、零缓冲）"
+                                        title="直接选择本地 .mp4 / .mov / .m4a / .mp3 文件绑定离线播放（支持视频与音频，断网可用）"
                                         onClick={(e) => e.stopPropagation()}
                                       >
                                         {mediaBusyId === v.id ? (
@@ -879,10 +884,10 @@ export function LibraryModal({
                                         ) : (
                                           <HardDrive size={11} />
                                         )}{' '}
-                                        绑定本地媒体
+                                        绑定本地
                                         <input
                                           type="file"
-                                          accept="video/*,audio/*,.mp4,.m4a,.mp3,.webm,.wav,.ogg"
+                                          accept="video/*,audio/*,.mp4,.mov,.mkv,.m4a,.mp3,.webm,.wav,.ogg"
                                           disabled={mediaBusyId === v.id}
                                           hidden
                                           onChange={(e) => {
@@ -896,10 +901,27 @@ export function LibraryModal({
                                         type="button"
                                         className="tiny-action-btn"
                                         disabled={mediaBusyId === v.id}
-                                        title="尝试用本机 yt-dlp 一键缓存纯音频到本地 data/media/，实现 100% 离线播放"
+                                        title="用本机 yt-dlp 缓存 720p MP4 离线视频到 data/media/（自动复用本地 youtube-cookies.txt）"
                                         onClick={(e) => {
                                           e.stopPropagation()
-                                          void handleCacheYoutubeAudio(v.id)
+                                          void handleCacheYoutubeMedia(v.id, 'video')
+                                        }}
+                                      >
+                                        {mediaBusyId === v.id ? (
+                                          <Loader2 size={11} className="spin" />
+                                        ) : (
+                                          <Film size={11} />
+                                        )}{' '}
+                                        缓存视频
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="tiny-action-btn"
+                                        disabled={mediaBusyId === v.id}
+                                        title="用本机 yt-dlp 缓存轻量纯音频 (.m4a) 到 data/media/（1小时约 40MB）"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          void handleCacheYoutubeMedia(v.id, 'audio')
                                         }}
                                       >
                                         {mediaBusyId === v.id ? (

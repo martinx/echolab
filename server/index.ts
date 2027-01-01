@@ -712,14 +712,15 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         if (!ds) return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
         const ytId = ds.youtubeId || videoId
         if (!/^[A-Za-z0-9_-]{11}$/.test(ytId)) {
-          return jsonResponse({ ok: false, error: '该视频不是标准 YouTube 视频，请直接点击「绑定本地文件」' }, 400)
+          return jsonResponse({ ok: false, error: '该视频不是标准 YouTube 视频，请直接点击「绑定本地」' }, 400)
         }
         const payload = await readJsonBody(req)
+        const mediaType: 'audio' | 'video' = payload.mediaType === 'video' ? 'video' : 'audio'
         const ytdlpBin = resolveBinary('yt-dlp')
         const uvxBin = resolveBinary('uvx')
         if (!ytdlpBin && !uvxBin) {
           return jsonResponse(
-            { ok: false, error: '本机未检测到 yt-dlp，请先安装 yt-dlp，或直接点击「绑定本地文件」导入本地 .m4a / .mp4。' },
+            { ok: false, error: '本机未检测到 yt-dlp，请先安装 yt-dlp，或直接点击「绑定本地」导入本地 .mp4 / .m4a。' },
             400
           )
         }
@@ -729,19 +730,35 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         deleteLocalMediaForVideo(rootDir, videoId)
 
         const baseArgs = ytdlpBin ? [] : ['yt-dlp']
+        const formatSelector =
+          mediaType === 'video'
+            ? 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[ext=mp4]/best'
+            : 'bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio'
         const args = [
           ...baseArgs,
           '-f',
-          'bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio',
+          formatSelector,
+          ...(mediaType === 'video' ? ['--merge-output-format', 'mp4'] : []),
           '--no-playlist',
           '--no-warnings',
           '-o',
           path.join(mediaDir, `${videoId}.%(ext)s`),
         ]
         if (payload.proxy) args.push('--proxy', String(payload.proxy).trim())
-        if (payload.cookiesFile) {
-          const cf = String(payload.cookiesFile).trim()
-          if (cf && fs.existsSync(cf)) args.push('--cookies', cf)
+
+        // Resolve cookies file: explicit setting first, then standard local drop-in paths
+        const homeDir = process.env.HOME || ''
+        const candidateCookies = [
+          payload.cookiesFile ? String(payload.cookiesFile).trim().replace(/^~\//, `${homeDir}/`) : '',
+          path.join(rootDir, 'youtube-cookies.txt'),
+          path.join(rootDir, 'cookies.txt'),
+          homeDir ? path.join(homeDir, 'Downloads', 'youtube-cookies.txt') : '',
+          homeDir ? path.join(homeDir, '.echolab', 'youtube-cookies.txt') : '',
+        ].filter(Boolean)
+        const resolvedCookiesFile = candidateCookies.find((p) => fs.existsSync(p) && fs.statSync(p).isFile())
+
+        if (resolvedCookiesFile) {
+          args.push('--cookies', resolvedCookiesFile)
         } else if (payload.cookies && payload.cookies !== 'none' && payload.cookies !== 'auto') {
           args.push('--cookies-from-browser', String(payload.cookies).trim())
         }
@@ -754,11 +771,17 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           args,
           cwd: rootDir,
           env: { ...process.env, PATH: buildCrossPlatformPath() },
-          timeoutMs: 300000,
+          timeoutMs: mediaType === 'video' ? 600000 : 300000,
         })
         if (res.timedOut) {
           deleteLocalMediaForVideo(rootDir, videoId)
-          return jsonResponse({ ok: false, error: '缓存本地音频超时（300s），可改用手动下载后点「绑定本地文件」。' }, 504)
+          return jsonResponse(
+            {
+              ok: false,
+              error: `缓存本地${mediaType === 'video' ? '视频' : '音频'}超时，可先下载到本地后点「绑定本地」导入。`,
+            },
+            504
+          )
         }
         const found = findLocalMediaForVideo(rootDir, videoId)
         if (!found) {
@@ -768,14 +791,17 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
             {
               ok: false,
               error: needsAuth
-                ? '当前代理节点触发了 YouTube 登录校验，无法后台拉取音频；你可以用常用下载器保存 .m4a / .mp4 后，点视频卡片的「绑定本地文件」直接离线播放。'
-                : `缓存本地音频失败：${errTail || '未知错误'}`,
+                ? `当前代理节点触发了 YouTube 登录校验（后台 yt-dlp 无法直接拉取${mediaType === 'video' ? '视频' : '音频'}）。两种办法：① 用常用下载器保存 .mp4 / .m4a 后点「绑定本地」立即可用；② 如需以后永久一键缓存，将导出的 youtube-cookies.txt 放到项目根目录（或「设置 → 视频导入」填入路径）即可。`
+                : `缓存本地${mediaType === 'video' ? '视频' : '音频'}失败：${errTail || '未知错误'}`,
             },
             400
           )
         }
-        // If yt-dlp downloaded .webm audio, rename to .audio.webm so player renders sleek audio UI instead of black video box
-        if (found.info.filename.endsWith('.webm') && !found.info.filename.endsWith('.audio.webm')) {
+        if (
+          mediaType === 'audio' &&
+          found.info.filename.endsWith('.webm') &&
+          !found.info.filename.endsWith('.audio.webm')
+        ) {
           const renamed = path.join(mediaDir, `${videoId}.audio.webm`)
           try {
             fs.renameSync(found.filePath, renamed)
