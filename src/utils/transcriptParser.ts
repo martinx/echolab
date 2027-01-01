@@ -70,19 +70,32 @@ export function parseTranscriptText(rawInput: string, defaultSpeaker = 'Speaker'
     return mergeShortCues(cues)
   }
 
-  // Case 2: Timestamped lines `[03:18] text` or `03:18 text`
+  // Case 2: Timestamped lines `[03:18] text`, `03:18 text`, OR YouTube native 2-line copy-paste (`0:00\nText`)
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
   const parsed: RawCue[] = []
   const tsLineRe = /^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*(.*)$/
+  let pendingStart: number | null = null
   for (const line of lines) {
     const m = line.match(tsLineRe)
-    if (m && m[2]) {
+    if (m) {
       const start = parseTimestampToSec(m[1])
-      parsed.push({ start, end: start + 8, speaker: defaultSpeaker, text: m[2].trim() })
+      if (m[2] && m[2].trim()) {
+        pendingStart = null
+        parsed.push({ start, end: start + 8, speaker: defaultSpeaker, text: m[2].trim() })
+      } else {
+        // Standalone timestamp line from YouTube "Show transcript" panel; next non-timestamp line is its text
+        pendingStart = start
+      }
+    } else if (pendingStart !== null) {
+      parsed.push({ start: pendingStart, end: pendingStart + 8, speaker: defaultSpeaker, text: line })
+      pendingStart = null
+    } else if (parsed.length > 0) {
+      // Continuation line for the previous cue
+      parsed[parsed.length - 1].text = `${parsed[parsed.length - 1].text} ${line}`.trim()
     }
   }
   for (let i = 0; i < parsed.length - 1; i++) {
-    parsed[i].end = Math.max(parsed[i].start + 2, parsed[i + 1].start)
+    parsed[i].end = Math.max(parsed[i].start + 1.5, parsed[i + 1].start)
   }
   return parsed
 }

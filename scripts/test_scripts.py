@@ -176,6 +176,30 @@ class TestSelfHealingYoutubeAuth(unittest.TestCase):
             auto_import.detect_installed_browsers = orig_browsers
             auto_import.find_default_cookies_file = orig_default_file
 
+    def test_preserves_youtube_auth_error_when_fallback_browser_hits_permission_denied(self) -> None:
+        """Safari TCC PermissionError must never mask the real YouTube sign-in requirement."""
+        orig_invoke = auto_import._invoke_ytdlp_once
+        orig_browsers = auto_import.detect_installed_browsers
+        orig_default_file = auto_import.find_default_cookies_file
+        try:
+            auto_import.find_default_cookies_file = lambda: None
+            auto_import.detect_installed_browsers = lambda: ["safari"]
+
+            def fake_invoke(vid, tmpdir, proxy, js_rt, base_cmd, auth_mode, auth_value):
+                if auth_mode == "anonymous":
+                    return {}, None, "ERROR: [youtube] Sign in to confirm you're not a bot."
+                return {}, None, "ERROR: [Errno 1] Operation not permitted: Cookies.binarycookies"
+
+            auto_import._invoke_ytdlp_once = fake_invoke
+            with tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(RuntimeError) as ctx:
+                    auto_import.run_ytdlp("owfR2IAV-dk", tmp, None, "auto", None)
+            self.assertIn("Sign in to confirm", str(ctx.exception))
+        finally:
+            auto_import._invoke_ytdlp_once = orig_invoke
+            auto_import.detect_installed_browsers = orig_browsers
+            auto_import.find_default_cookies_file = orig_default_file
+
 
 if __name__ == "__main__":
     unittest.main()

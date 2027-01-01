@@ -436,15 +436,34 @@ def find_default_cookies_file() -> str | None:
 
 
 def detect_installed_browsers() -> list[str]:
-    """Detect locally installed desktop browsers whose logged-in YouTube session yt-dlp can reuse."""
+    """Detect locally installed desktop browsers whose profile is readable by this process.
+
+    On macOS, TCC Privacy restricts reading Chrome/Edge/Safari cookie directories unless the
+    terminal app has Full Disk Access. Filtering by `os.access(..., os.R_OK)` avoids triggering
+    misleading `Operation not permitted: Safari/Cookies.binarycookies` errors.
+    """
     home = os.path.expanduser("~")
     if sys.platform == "darwin":
         candidates = [
-            ("chrome", os.path.join(home, "Library/Application Support/Google/Chrome")),
-            ("edge", os.path.join(home, "Library/Application Support/Microsoft Edge")),
-            ("brave", os.path.join(home, "Library/Application Support/BraveSoftware/Brave-Browser")),
+            ("chrome", os.path.join(home, "Library/Application Support/Google/Chrome/Default/Cookies")),
+            (
+                f"chrome:{os.path.join(home, 'Library/Application Support/Arc/User Data')}",
+                os.path.join(home, "Library/Application Support/Arc/User Data/Default/Cookies"),
+            ),
+            ("edge", os.path.join(home, "Library/Application Support/Microsoft Edge/Default/Cookies")),
+            (
+                "brave",
+                os.path.join(
+                    home, "Library/Application Support/BraveSoftware/Brave-Browser/Default/Cookies"
+                ),
+            ),
             ("firefox", os.path.join(home, "Library/Application Support/Firefox/Profiles")),
-            ("safari", os.path.join(home, "Library/Containers/com.apple.Safari/Data/Library/Cookies")),
+            (
+                "safari",
+                os.path.join(
+                    home, "Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies"
+                ),
+            ),
         ]
     elif sys.platform.startswith("linux"):
         candidates = [
@@ -463,7 +482,11 @@ def detect_installed_browsers() -> list[str]:
             ("brave", os.path.join(local, "BraveSoftware", "Brave-Browser", "User Data")),
             ("firefox", os.path.join(roaming, "Mozilla", "Firefox", "Profiles")),
         ]
-    return [name for name, path in candidates if path and os.path.exists(path)]
+    readable: list[str] = []
+    for name, check_path in candidates:
+        if check_path and os.path.exists(check_path) and os.access(check_path, os.R_OK):
+            readable.append(name)
+    return readable
 
 
 def _invoke_ytdlp_once(
@@ -556,6 +579,7 @@ def run_ytdlp(
             attempts.append(("browser", b))
 
     last_err = ""
+    auth_err = ""
     last_info: dict = {}
     auth_blocked = False
 
@@ -582,6 +606,8 @@ def run_ytdlp(
             last_err = err
             if is_auth_required_error(err):
                 auth_blocked = True
+                if not auth_err:
+                    auth_err = err
                 continue
             # If video literally has no subtitles even with valid metadata, no need to try other browsers
             if info and not auth_blocked:
@@ -589,7 +615,8 @@ def run_ytdlp(
 
     if last_info and not auth_blocked:
         return last_info, None
-    raise RuntimeError(last_err or "yt-dlp 无法获取该视频字幕")
+    # Preserve the real YouTube auth error instead of letting a later OS permission error mask it
+    raise RuntimeError(auth_err or last_err or "yt-dlp 无法获取该视频字幕")
 
 
 def build_and_save(
@@ -814,9 +841,9 @@ def main():
             msg = str(e)
             if is_auth_required_error(msg):
                 friendly = (
-                    "当前网络 IP 触发了 YouTube 登录验证，系统已自动尝试复用本机浏览器登录态但仍未获得字幕权限。"
-                    "请先在 Chrome / Safari 登录 YouTube（若 macOS 弹出钥匙串授权请点「始终允许」）后重试；"
-                    "或者直接在下方已为你填好标题的「手动粘贴字幕」框中粘贴 YouTube 字幕即可（30 秒搞定）。"
+                    "当前代理节点被 YouTube 要求登录认证，且 macOS 系统隐私默认限制后台读取 Chrome/Safari 登录态。"
+                    "最快 2 种方式：① 直接点下方「打开原视频 → 显示转录稿」全选复制粘贴进来（已自动帮你填好标题与频道，支持 YouTube 原生格式）；"
+                    "② 如希望以后永久全自动免粘贴，可在 macOS「系统设置 → 隐私与安全性 → 完全磁盘访问权限」勾选一次启动 EchoLab 的终端。"
                 )
             else:
                 friendly = f"自动抓取字幕失败：{msg}。系统已为你填好标题与频道，可直接展开下方手动粘贴字幕。"

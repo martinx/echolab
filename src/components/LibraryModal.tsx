@@ -733,6 +733,21 @@ export function LibraryModal({
 
             {showManual && (
               <div className="manual-box">
+                {extractYouTubeId(urlInput) && (
+                  <div className="field-label-row" style={{ marginBottom: 8 }}>
+                    <span className="muted-sm" style={{ margin: 0 }}>
+                      支持直接从 YouTube 简介「显示转录稿」全选复制粘贴（自动识别换行时间戳 0:00）
+                    </span>
+                    <a
+                      className="tiny-action-btn"
+                      href={`https://www.youtube.com/watch?v=${extractYouTubeId(urlInput)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      打开原视频复制字幕 ↗
+                    </a>
+                  </div>
+                )}
                 <div className="form-grid-2">
                   <label className="field">
                     <span>视频标题（可选）</span>

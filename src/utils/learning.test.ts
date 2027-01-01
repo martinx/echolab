@@ -66,6 +66,18 @@ Test.`
     expect(cues[0].end).toBe(12)
   })
 
+  test('parses YouTube native 2-line Show Transcript copy-paste format (0:00 newline text)', () => {
+    const pasted =
+      '0:00\nDario Amodei is TIME Person of the Year.\n0:04\nHe leads Anthropic under the hood.'
+    const cues = parseTranscriptText(pasted)
+    expect(cues.length).toBe(2)
+    expect(cues[0].start).toBe(0)
+    expect(cues[0].end).toBe(4)
+    expect(cues[0].text).toBe('Dario Amodei is TIME Person of the Year.')
+    expect(cues[1].start).toBe(4)
+    expect(cues[1].text).toBe('He leads Anthropic under the hood.')
+  })
+
   test('buildSlicesFromSegments dynamically re-slices according to configured minutes', () => {
     const segments = Array.from({ length: 30 }, (_, i) => ({
       id: `s${i}`,
