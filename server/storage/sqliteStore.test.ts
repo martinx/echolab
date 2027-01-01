@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { VideoDataset, VideoMeta } from '../../src/types'
 import { createEchoLabApp } from '../index'
 import {
+  buildFfmpegDubMuxArgs,
   buildYtDlpMediaArgs,
   cleanupStagedMediaDownloads,
   findLocalMediaForVideo,
@@ -308,6 +309,32 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
     expect(fs.existsSync(path.join(mediaDir, 'vidUpgrade1.m4a'))).toBe(false)
   })
 
+  test('buildFfmpegDubMuxArgs trims accurately and applies setpts when recorded at non-1x speed', () => {
+    const args1x = buildFfmpegDubMuxArgs({
+      sourceVideoPath: '/tmp/vid.mp4',
+      dubAudioPath: '/tmp/dub.webm',
+      outputMp4Path: '/tmp/out.mp4',
+      startSec: 12.5,
+      durationSec: 6.2,
+      playbackRate: 1,
+    })
+    expect(args1x).toContain('-ss')
+    expect(args1x[args1x.indexOf('-ss') + 1]).toBe('12.500')
+    expect(args1x).not.toContain('-vf')
+    expect(args1x).toContain('libx264')
+
+    const argsSlow = buildFfmpegDubMuxArgs({
+      sourceVideoPath: '/tmp/vid.mp4',
+      dubAudioPath: '/tmp/dub.webm',
+      outputMp4Path: '/tmp/out.mp4',
+      startSec: 12.5,
+      durationSec: 6.0,
+      playbackRate: 0.75,
+    })
+    expect(argsSlow).toContain('-vf')
+    expect(argsSlow[argsSlow.indexOf('-vf') + 1]).toBe('setpts=1.3333*PTS')
+  })
+
   test('syncFromPublicDataDir migrates built-in MIT demo-welcome.json + demo-welcome.ai.json', () => {
     const store = new SqliteStore(':memory:')
     const publicDataDir = path.resolve(process.cwd(), 'public/data')
@@ -577,6 +604,16 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
         new Request('http://127.0.0.1/api/videos/vidHttpTest1/media/cancel', { method: 'POST' })
       )
       expect(cancelIdleRes.status).toBe(200)
+
+      // Export dubbed MP4 rejects cleanly when video is missing (404) or lacks offline video file (400)
+      const dubMissingVid = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/doesNotExist99/media/export-dub', { method: 'POST' })
+      )
+      expect(dubMissingVid.status).toBe(404)
+      const dubNoLocalVideo = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/media/export-dub', { method: 'POST' })
+      )
+      expect(dubNoLocalVideo.status).toBe(400)
 
       // 6b. Local YouTube cookies upload guard, status & delete cleanup
       const badCookieForm = new FormData()

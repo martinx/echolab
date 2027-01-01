@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
-import { Globe, HardDrive, Headphones, Pause, Play } from 'lucide-react'
+import { Globe, HardDrive, Headphones, Mic, Pause, Play } from 'lucide-react'
 import type { LocalMediaInfo } from '../types'
+import { computeExpectedDubAudioTime, shouldResyncDubAudio } from '../utils/dubbingSync'
 import {
   evaluatePlaybackTick,
   shouldSnapToLoopStartOnPlay,
@@ -11,6 +12,24 @@ import { resolveSupportedPlaybackRate } from '../utils/playbackRate'
 
 export type PlaybackRangeMode = 'sentence' | 'slice' | 'ab'
 
+export interface SyncedDubRecordOpts {
+  start: number
+  end: number
+  rate?: number
+  muted: boolean
+  volumePercent?: number
+  onVideoStarted?: (actualVideoSec: number) => void
+  onRangeEnded?: () => void
+}
+
+export interface VideoWithDubPlaybackOpts {
+  start: number
+  end: number
+  dubAudioUrl: string
+  dubRate: number
+  onEnded?: () => void
+}
+
 export interface YouTubePlayerHandle {
   playRange: (
     start: number,
@@ -19,6 +38,10 @@ export interface YouTubePlayerHandle {
     rate?: number,
     mode?: PlaybackRangeMode
   ) => void
+  startSyncedDubRecordRange: (opts: SyncedDubRecordOpts) => void
+  playVideoWithDub: (opts: VideoWithDubPlaybackOpts) => void
+  stopDubPlayback: () => void
+  restoreAudioState: () => void
   clearOneShot: () => void
   seekTo: (sec: number, autoPlay?: boolean) => void
   pause: () => void
@@ -34,6 +57,8 @@ interface Props {
   onToggleMediaSource?: () => void
   playbackRate: number
   activeLoopRange?: ActiveLoopRange | null
+  countdownValue?: number | null
+  dubOverlayBanner?: { kind: 'recording' | 'dub-playing'; text: string } | null
   isDemoMode?: boolean
   demoActiveText?: string
   demoPlaying?: boolean
@@ -72,6 +97,9 @@ interface YTPlayerInstance {
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void
   playVideo: () => void
   pauseVideo: () => void
+  mute?: () => void
+  unMute?: () => void
+  setVolume?: (volume: number) => void
   getCurrentTime: () => number
   getPlayerState: () => number
   getPlaybackRate: () => number
@@ -108,6 +136,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     onToggleMediaSource,
     playbackRate,
     activeLoopRange = null,
+    countdownValue = null,
+    dubOverlayBanner = null,
     isDemoMode = false,
     demoActiveText = '',
     demoPlaying = false,
@@ -131,6 +161,20 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   const lastRequestedRateAtRef = useRef(0)
   const seekGraceUntilRef = useRef(0)
   const oneShotRangeRef = useRef<OneShotPlaybackRange | null>(null)
+  const oneShotEndOverrideRef = useRef<(() => void) | null>(null)
+  const pendingStartCallbackRef = useRef<{
+    fired: boolean
+    fire: (actualSec: number) => void
+    fallbackTimer: number
+  } | null>(null)
+  const dubSessionRef = useRef<{
+    audio: HTMLAudioElement
+    start: number
+    end: number
+    dubRate: number
+    started: boolean
+    onEnded?: () => void
+  } | null>(null)
   const pendingCommandRef = useRef<
     | { kind: 'playRange'; start: number; end: number; loop: boolean; rate?: number; mode: PlaybackRangeMode }
     | { kind: 'seekTo'; sec: number; autoPlay: boolean }
@@ -138,6 +182,131 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
   >(null)
   const callbacksRef = useRef({ onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded })
   callbacksRef.current = { onTimeUpdate, onPlayingChange, onRateChange, onRangeEnded }
+
+  const setPlayerAudioOutput = (muted: boolean, volumePercent = 100) => {
+    const clampedVol = Math.max(0, Math.min(100, Math.round(volumePercent)))
+    if (useLocalMedia) {
+      const el = localMediaElRef.current
+      if (el) {
+        el.muted = muted
+        el.volume = clampedVol / 100
+      }
+      return
+    }
+    const p = playerRef.current
+    if (!p || !readyRef.current) return
+    try {
+      if (muted) {
+        p.mute?.()
+      } else {
+        p.unMute?.()
+        p.setVolume?.(clampedVol)
+      }
+    } catch {
+      // ignore iframe timing edge
+    }
+  }
+
+  const clearPendingStartCallback = () => {
+    const cur = pendingStartCallbackRef.current
+    if (cur) {
+      window.clearTimeout(cur.fallbackTimer)
+      pendingStartCallbackRef.current = null
+    }
+  }
+
+  const firePendingStartIfWaiting = (actualSec: number) => {
+    const cur = pendingStartCallbackRef.current
+    if (cur && !cur.fired) {
+      cur.fired = true
+      window.clearTimeout(cur.fallbackTimer)
+      pendingStartCallbackRef.current = null
+      cur.fire(actualSec)
+    }
+  }
+
+  const stopActiveDubSession = (restoreAudio = true) => {
+    clearPendingStartCallback()
+    const sess = dubSessionRef.current
+    dubSessionRef.current = null
+    if (sess) {
+      try {
+        sess.audio.pause()
+        sess.audio.currentTime = 0
+      } catch {
+        // ignore
+      }
+    }
+    if (restoreAudio) {
+      setPlayerAudioOutput(false, 100)
+    }
+  }
+
+  const syncDubAudioToVideoTime = (videoTime: number, playing: boolean) => {
+    const sess = dubSessionRef.current
+    if (!sess) return
+    if (!playing) {
+      if (!sess.audio.paused) sess.audio.pause()
+      return
+    }
+    if (!sess.started) {
+      sess.started = true
+      const exp = computeExpectedDubAudioTime({
+        videoTime,
+        dubStartVideoSec: sess.start,
+        dubRate: sess.dubRate,
+      })
+      try {
+        sess.audio.currentTime = Math.max(0, exp)
+      } catch {
+        // ignore
+      }
+      void sess.audio.play().catch(() => {})
+      return
+    }
+    const expected = computeExpectedDubAudioTime({
+      videoTime,
+      dubStartVideoSec: sess.start,
+      dubRate: sess.dubRate,
+    })
+    if (
+      !sess.audio.ended &&
+      Number.isFinite(sess.audio.duration) &&
+      expected < sess.audio.duration - 0.15 &&
+      shouldResyncDubAudio(sess.audio.currentTime, expected, 0.16)
+    ) {
+      try {
+        sess.audio.currentTime = Math.max(0, expected)
+      } catch {
+        // ignore
+      }
+    }
+    if (sess.audio.paused && !sess.audio.ended && (!Number.isFinite(sess.audio.duration) || expected < sess.audio.duration - 0.1)) {
+      void sess.audio.play().catch(() => {})
+    }
+  }
+
+  const finishOneShotRange = () => {
+    oneShotRangeRef.current = null
+    const override = oneShotEndOverrideRef.current
+    oneShotEndOverrideRef.current = null
+    const dubEnded = dubSessionRef.current?.onEnded
+    stopActiveDubSession(true)
+    if (override) {
+      override()
+    } else if (dubEnded) {
+      dubEnded()
+    } else {
+      callbacksRef.current.onRangeEnded?.()
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopActiveDubSession(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoId, useLocalMedia])
 
   const applyRateToPlayer = (p: YTPlayerInstance | null, rate: number, force = false) => {
     if (!p || !readyRef.current) return
@@ -190,14 +359,22 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
 
       if (action.kind === 'clear_one_shot') {
         oneShotRangeRef.current = null
+        oneShotEndOverrideRef.current = null
+        stopActiveDubSession(true)
       } else if (action.kind === 'end_one_shot') {
-        oneShotRangeRef.current = null
         el.pause()
-        callbacksRef.current.onRangeEnded?.()
+        finishOneShotRange()
       } else if (action.kind === 'seek_loop') {
         seekGraceUntilRef.current = now + 700
         el.currentTime = action.seekTo
         if (el.paused) void el.play().catch(() => {})
+      }
+
+      if (playing && Date.now() >= seekGraceUntilRef.current - 700) {
+        firePendingStartIfWaiting(t)
+      }
+      if (dubSessionRef.current) {
+        syncDubAudioToVideoTime(action.reportTime, playing)
       }
 
       callbacksRef.current.onTimeUpdate?.(action.reportTime, playing)
@@ -254,6 +431,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
             if (playing && p) {
               // Re-apply rate on PLAYING because YouTube resets rate to 1x on initial buffer/seek
               applyRateToPlayer(p, desiredRateRef.current, true)
+              firePendingStartIfWaiting(p.getCurrentTime?.() ?? 0)
               // If user clicked YouTube's native Play button while a loop mode is selected and playhead is outside/at end
               const loopRange = activeLoopRangeRef.current
               if (
@@ -265,6 +443,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
                 seekGraceUntilRef.current = Date.now() + 1200
                 p.seekTo(loopRange.start, true)
               }
+            } else if (ended && p && oneShotRangeRef.current) {
+              finishOneShotRange()
             } else if (ended && p && !oneShotRangeRef.current && activeLoopRangeRef.current) {
               // If the active loop range is at the very end of the video, loop smoothly instead of stopping!
               seekGraceUntilRef.current = Date.now() + 1200
@@ -317,14 +497,19 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
 
       if (action.kind === 'clear_one_shot') {
         oneShotRangeRef.current = null
+        oneShotEndOverrideRef.current = null
+        stopActiveDubSession(true)
       } else if (action.kind === 'end_one_shot') {
-        oneShotRangeRef.current = null
         p.pauseVideo()
-        callbacksRef.current.onRangeEnded?.()
+        finishOneShotRange()
       } else if (action.kind === 'seek_loop') {
         // Set grace window + seek back BEFORE reporting time so highlight never flickers!
         seekGraceUntilRef.current = now + 900
         p.seekTo(action.seekTo, true)
+      }
+
+      if (dubSessionRef.current) {
+        syncDubAudioToVideoTime(action.reportTime, playing)
       }
 
       callbacksRef.current.onTimeUpdate?.(action.reportTime, playing)
@@ -356,6 +541,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
 
   useImperativeHandle(ref, () => ({
     playRange(start, end, loop, rate, mode = 'sentence') {
+      stopActiveDubSession(true)
+      oneShotEndOverrideRef.current = null
       if (isDemoMode) {
         onDemoPlayCurrent?.()
         return
@@ -381,10 +568,164 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       pendingCommandRef.current = null
       executeYouTubePlayRange(p, start, safeEnd, loop, nextRate, mode)
     },
+    startSyncedDubRecordRange(opts) {
+      stopActiveDubSession(false)
+      if (isDemoMode) {
+        opts.onVideoStarted?.(opts.start)
+        return
+      }
+      const nextRate = opts.rate ?? desiredRateRef.current
+      desiredRateRef.current = nextRate
+      const safeEnd = Math.max(opts.start + 0.35, opts.end)
+      oneShotEndOverrideRef.current = opts.onRangeEnded ?? null
+      setPlayerAudioOutput(opts.muted, opts.volumePercent ?? 30)
+
+      if (opts.onVideoStarted) {
+        const fallbackTimer = window.setTimeout(() => {
+          firePendingStartIfWaiting(opts.start)
+        }, 1200)
+        pendingStartCallbackRef.current = {
+          fired: false,
+          fire: opts.onVideoStarted,
+          fallbackTimer,
+        }
+      }
+
+      if (useLocalMedia) {
+        const el = localMediaElRef.current
+        if (!el) {
+          firePendingStartIfWaiting(opts.start)
+          return
+        }
+        oneShotRangeRef.current = { start: opts.start, end: safeEnd, mode: 'ab' }
+        seekGraceUntilRef.current = Date.now() + 900
+        el.muted = opts.muted
+        el.volume = Math.max(0, Math.min(1, (opts.volumePercent ?? 30) / 100))
+        el.currentTime = opts.start
+        el.playbackRate = nextRate
+        void el
+          .play()
+          .then(() => firePendingStartIfWaiting(opts.start))
+          .catch(() => firePendingStartIfWaiting(opts.start))
+        return
+      }
+
+      const p = playerRef.current
+      if (!p || !readyRef.current) {
+        firePendingStartIfWaiting(opts.start)
+        return
+      }
+      executeYouTubePlayRange(p, opts.start, safeEnd, false, nextRate, 'ab')
+    },
+    playVideoWithDub(opts) {
+      stopActiveDubSession(false)
+      oneShotEndOverrideRef.current = null
+      const safeEnd = Math.max(opts.start + 0.35, opts.end)
+      const audio = new Audio(opts.dubAudioUrl)
+      audio.preload = 'auto'
+      audio.playbackRate = 1
+
+      if (isDemoMode) {
+        audio.onended = () => {
+          dubSessionRef.current = null
+          opts.onEnded?.()
+        }
+        dubSessionRef.current = {
+          audio,
+          start: opts.start,
+          end: safeEnd,
+          dubRate: opts.dubRate || 1,
+          started: true,
+          onEnded: opts.onEnded,
+        }
+        void audio.play().catch(() => opts.onEnded?.())
+        return
+      }
+
+      dubSessionRef.current = {
+        audio,
+        start: opts.start,
+        end: safeEnd,
+        dubRate: opts.dubRate || 1,
+        started: false,
+        onEnded: opts.onEnded,
+      }
+
+      // Mute original video track completely so user's recorded voice replaces it cleanly
+      setPlayerAudioOutput(true, 0)
+      desiredRateRef.current = opts.dubRate || desiredRateRef.current
+
+      if (useLocalMedia) {
+        const el = localMediaElRef.current
+        if (!el) {
+          void audio.play().catch(() => opts.onEnded?.())
+          return
+        }
+        oneShotRangeRef.current = { start: opts.start, end: safeEnd, mode: 'ab' }
+        seekGraceUntilRef.current = Date.now() + 900
+        el.muted = true
+        el.currentTime = opts.start
+        el.playbackRate = opts.dubRate || 1
+        void el
+          .play()
+          .then(() => {
+            if (dubSessionRef.current?.audio === audio) {
+              dubSessionRef.current.started = true
+              audio.currentTime = 0
+              void audio.play().catch(() => {})
+            }
+          })
+          .catch(() => {})
+        return
+      }
+
+      const p = playerRef.current
+      if (!p || !readyRef.current) {
+        void audio.play().catch(() => opts.onEnded?.())
+        return
+      }
+      const fallbackTimer = window.setTimeout(() => {
+        if (dubSessionRef.current?.audio === audio && !dubSessionRef.current.started) {
+          dubSessionRef.current.started = true
+          audio.currentTime = 0
+          void audio.play().catch(() => {})
+        }
+      }, 1000)
+      pendingStartCallbackRef.current = {
+        fired: false,
+        fire: () => {
+          if (dubSessionRef.current?.audio === audio && !dubSessionRef.current.started) {
+            dubSessionRef.current.started = true
+            audio.currentTime = 0
+            void audio.play().catch(() => {})
+          }
+        },
+        fallbackTimer,
+      }
+      executeYouTubePlayRange(p, opts.start, safeEnd, false, opts.dubRate || 1, 'ab')
+    },
+    stopDubPlayback() {
+      oneShotRangeRef.current = null
+      oneShotEndOverrideRef.current = null
+      stopActiveDubSession(true)
+      if (useLocalMedia) {
+        localMediaElRef.current?.pause()
+      } else {
+        playerRef.current?.pauseVideo()
+      }
+    },
+    restoreAudioState() {
+      clearPendingStartCallback()
+      setPlayerAudioOutput(false, 100)
+    },
     clearOneShot() {
       oneShotRangeRef.current = null
+      oneShotEndOverrideRef.current = null
+      stopActiveDubSession(true)
     },
     seekTo(sec, autoPlay = true) {
+      stopActiveDubSession(true)
+      oneShotEndOverrideRef.current = null
       if (isDemoMode) return
       if (useLocalMedia) {
         const el = localMediaElRef.current
@@ -411,6 +752,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     },
     pause() {
       oneShotRangeRef.current = null
+      oneShotEndOverrideRef.current = null
+      stopActiveDubSession(true)
       if (useLocalMedia) {
         localMediaElRef.current?.pause()
         return
@@ -466,9 +809,29 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
     },
   }))
 
+  const renderStudioOverlays = () => (
+    <>
+      {dubOverlayBanner && (
+        <div className={`player-dub-badge ${dubOverlayBanner.kind}`}>
+          <Mic size={12} />
+          <span>{dubOverlayBanner.text}</span>
+        </div>
+      )}
+      {countdownValue !== null && countdownValue > 0 && (
+        <div className="player-countdown-overlay" aria-live="assertive">
+          <div key={countdownValue} className="player-countdown-ring">
+            <span className="player-countdown-num">{countdownValue}</span>
+            <span className="player-countdown-label">准备开口配音...</span>
+          </div>
+        </div>
+      )}
+    </>
+  )
+
   if (isDemoMode) {
     return (
-      <div className="yt-shell demo-player-shell">
+      <div className="yt-shell demo-player-shell" style={{ position: 'relative' }}>
+        {renderStudioOverlays()}
         <div className="demo-player-badge">
           <Headphones size={15} /> 内置原创 MIT 演练课程（无需 YouTube / 无需任何外部依赖即可体验）
         </div>
@@ -487,6 +850,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
       <div
         className={`yt-shell local-media-shell ${localMedia.kind === 'audio' ? 'local-audio-mode' : ''}`}
       >
+        {renderStudioOverlays()}
         <div className="local-media-badge-bar">
           <span className="local-media-pill">
             <HardDrive size={12} /> 离线本地{localMedia.kind === 'video' ? '视频' : '音频'} · {sizeMb} MB
@@ -588,6 +952,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(function You
 
   return (
     <div className="yt-shell" style={{ position: 'relative' }}>
+      {renderStudioOverlays()}
       {localMedia && onToggleMediaSource && (
         <button
           type="button"

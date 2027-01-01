@@ -212,6 +212,11 @@ export function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(false)
   const [preferLocalMedia, setPreferLocalMedia] = useState<boolean>(true)
   const [currentTime, setCurrentTime] = useState<number>(0)
+  const [dubCountdown, setDubCountdown] = useState<number | null>(null)
+  const [dubOverlayBanner, setDubOverlayBanner] = useState<{
+    kind: 'recording' | 'dub-playing'
+    text: string
+  } | null>(null)
 
   const [inspected, setInspected] = useState<InspectedTerm | null>(null)
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>({ kind: 'following' })
@@ -2600,6 +2605,8 @@ export function App() {
                 onToggleMediaSource={() => setPreferLocalMedia((v) => !v)}
                 playbackRate={playbackRate}
                 activeLoopRange={activeLoopRange}
+                countdownValue={dubCountdown}
+                dubOverlayBanner={dubOverlayBanner}
                 isDemoMode={dataset.id === 'demo-welcome'}
                 demoActiveText={activeSegment?.text || ''}
                 demoPlaying={demoPlaying}
@@ -2942,14 +2949,41 @@ export function App() {
           {/* RIGHT INSPECTOR */}
           <aside className="sidebar-right">
             <RecorderPanel
+              videoId={dataset.id}
               segment={activeSegment}
+              slice={activeSlice}
               sliceReferenceText={sliceReferenceText}
               settings={settings}
+              playbackRate={playbackRate}
               speechLang={settings.speechLang}
               abPauseMs={settings.abPauseMs}
+              hasLocalVideo={activeVideoMeta?.localMedia?.kind === 'video'}
               blindMaskActive={Boolean(blindMode && activeSegment && !revealedSegIds[activeSegment.id])}
               onPlayOriginal={(seg, onEnded) => playSegment(seg, onEnded)}
+              onPlayOriginalRange={(start, end, rate, onEnded) => {
+                lastPlayerTimeRef.current = start
+                seekGuardUntilRef.current = Date.now() + 1100
+                rangeEndCallbackRef.current = onEnded ?? null
+                playerRef.current?.playRange(start, end, false, rate, 'ab')
+              }}
+              onStartSyncedDubRecord={(opts) => {
+                lastPlayerTimeRef.current = opts.start
+                seekGuardUntilRef.current = Date.now() + 1100
+                rangeEndCallbackRef.current = null
+                playerRef.current?.startSyncedDubRecordRange(opts)
+              }}
+              onPlayVideoWithDub={(opts) => {
+                lastPlayerTimeRef.current = opts.start
+                seekGuardUntilRef.current = Date.now() + 1100
+                rangeEndCallbackRef.current = null
+                playerRef.current?.playVideoWithDub(opts)
+              }}
+              onStopDubPlayback={() => playerRef.current?.stopDubPlayback()}
+              onRestoreVideoAudio={() => playerRef.current?.restoreAudioState()}
               onPauseOriginal={() => playerRef.current?.pause()}
+              onCountdownChange={setDubCountdown}
+              onDubBannerChange={setDubOverlayBanner}
+              onOpenLibrary={() => setLibraryOpen(true)}
             />
 
             <InspectorPanel

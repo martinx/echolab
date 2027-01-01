@@ -21,6 +21,7 @@ import {
 import type { AiItemType, StorageRepository } from './storage/repository'
 import { SqliteStore } from './storage/sqliteStore'
 import {
+  buildFfmpegDubMuxArgs,
   buildMediaRangeResponse,
   buildYtDlpMediaArgs,
   cleanupStagedMediaDownloads,
@@ -832,6 +833,114 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           return jsonResponse({ ok: true, removed })
         }
         return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+      }
+
+      const mediaExportDubMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media\/export-dub$/)
+      if (mediaExportDubMatch) {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = mediaExportDubMatch[1]
+        if (!store.getVideoDataset(videoId)) {
+          return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
+        }
+        const local = findLocalMediaForVideo(rootDir, videoId)
+        if (!local || local.info.kind !== 'video') {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                '导出配音版 MP4 需要先缓存该视频的本地离线视频（请打开视频库 ⌘K，点「缓存视频」或「升级视频」）。',
+            },
+            400
+          )
+        }
+        const ffmpegBin = resolveBinary('ffmpeg')
+        if (!ffmpegBin) {
+          return jsonResponse(
+            { ok: false, error: '本机未检测到 ffmpeg，无法合成导出配音 MP4（macOS 可运行 brew install ffmpeg）。' },
+            503
+          )
+        }
+
+        const form = await req.formData()
+        const audio = form.get('audio')
+        if (!(audio instanceof File) || audio.size <= 0) {
+          return jsonResponse({ ok: false, error: '缺少用户配音录音文件' }, 400)
+        }
+        if (audio.size > 60 * 1024 * 1024) {
+          return jsonResponse({ ok: false, error: '配音音频过大（上限 60 MB）' }, 413)
+        }
+        const startSec = Math.max(0, Number(form.get('startSec') || 0) || 0)
+        const endSec = Number(form.get('endSec') || 0) || startSec + 5
+        const durationSec = Math.max(0.5, Math.min(600, endSec - startSec + 0.35))
+        const playbackRate = Number(form.get('playbackRate') || 1) || 1
+
+        const tmpDir = path.resolve(rootDir, '.cache', 'dub-exports')
+        fs.mkdirSync(tmpDir, { recursive: true })
+        const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        const audioExt = audio.name.toLowerCase().endsWith('.mp4')
+          ? '.m4a'
+          : audio.name.toLowerCase().endsWith('.ogg')
+            ? '.ogg'
+            : audio.name.toLowerCase().endsWith('.wav')
+              ? '.wav'
+              : '.webm'
+        const tmpAudioPath = path.join(tmpDir, `${videoId}-${stamp}${audioExt}`)
+        const tmpOutPath = path.join(tmpDir, `${videoId}-${stamp}.mp4`)
+
+        try {
+          await Bun.write(tmpAudioPath, audio)
+          const ffArgs = buildFfmpegDubMuxArgs({
+            sourceVideoPath: local.filePath,
+            dubAudioPath: tmpAudioPath,
+            outputMp4Path: tmpOutPath,
+            startSec,
+            durationSec,
+            playbackRate,
+          })
+          const res = await runSubprocess({
+            bin: ffmpegBin,
+            args: ffArgs,
+            cwd: rootDir,
+            timeoutMs: 180000,
+          })
+          if (res.timedOut) {
+            return jsonResponse({ ok: false, error: 'ffmpeg 合成配音 MP4 超时，请尝试导出更短片段。' }, 504)
+          }
+          if (res.code !== 0 || !fs.existsSync(tmpOutPath) || fs.statSync(tmpOutPath).size < 256) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: `ffmpeg 合成失败：${(res.stderr || res.stdout || '未知错误').trim().slice(-240)}`,
+              },
+              500
+            )
+          }
+          const mp4Bytes = fs.readFileSync(tmpOutPath)
+          const fmtTs = (s: number) => {
+            const t = Math.max(0, Math.floor(s))
+            return `${String(Math.floor(t / 60)).padStart(2, '0')}m${String(t % 60).padStart(2, '0')}s`
+          }
+          const downloadName = `echolab-dub-${videoId}-${fmtTs(startSec)}-${fmtTs(endSec)}.mp4`
+          return new Response(new Uint8Array(mp4Bytes), {
+            status: 200,
+            headers: {
+              'Content-Type': 'video/mp4',
+              'Content-Disposition': `attachment; filename="${downloadName}"`,
+              'Content-Length': String(mp4Bytes.byteLength),
+              'Cache-Control': 'no-store',
+            },
+          })
+        } finally {
+          for (const p of [tmpAudioPath, tmpOutPath]) {
+            if (fs.existsSync(p)) {
+              try {
+                fs.unlinkSync(p)
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
       }
 
       const mediaUploadMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/media\/upload$/)

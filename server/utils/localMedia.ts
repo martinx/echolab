@@ -405,6 +405,66 @@ export function promoteStagedMediaDownload(
 }
 
 /**
+ * Build frame-accurate ffmpeg arguments to mux a user's dubbed voice recording
+ * onto a trimmed segment of the locally cached offline video (.mp4).
+ * When recorded at a non-1x speed (e.g., 0.75x), applies `setpts` so video pacing
+ * matches the user's exact recorded voice speed.
+ */
+export function buildFfmpegDubMuxArgs(opts: {
+  sourceVideoPath: string
+  dubAudioPath: string
+  outputMp4Path: string
+  startSec: number
+  durationSec: number
+  playbackRate?: number
+}): string[] {
+  const start = Math.max(0, Number.isFinite(opts.startSec) ? opts.startSec : 0)
+  const duration = Math.max(0.5, Math.min(600, Number.isFinite(opts.durationSec) ? opts.durationSec : 5))
+  const rate =
+    opts.playbackRate && Number.isFinite(opts.playbackRate)
+      ? Math.max(0.5, Math.min(2.0, opts.playbackRate))
+      : 1
+
+  const args: string[] = [
+    '-y',
+    '-ss',
+    start.toFixed(3),
+    '-t',
+    duration.toFixed(3),
+    '-i',
+    opts.sourceVideoPath,
+    '-i',
+    opts.dubAudioPath,
+    '-map',
+    '0:v:0',
+    '-map',
+    '1:a:0',
+  ]
+  if (Math.abs(rate - 1) > 0.01) {
+    args.push('-vf', `setpts=${(1 / rate).toFixed(4)}*PTS`)
+  }
+  args.push(
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '22',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    '-movflags',
+    '+faststart',
+    '-shortest',
+    opts.outputMp4Path
+  )
+  return args
+}
+
+/**
  * Serves a local audio/video file with full RFC 7233 HTTP 206 Range streaming
  * so browser `<video>` / `<audio>` seeking and millisecond loops work smoothly.
  */
