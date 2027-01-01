@@ -4397,3 +4397,39 @@ button {
   font-size: 12px;
   font-weight: 600;
 }
+
+
+/* Collapsible + Searchable User Lexicon Manager in Settings */
+.user-lex-collapsible {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.user-lex-toggle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid #334155;
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.user-lex-toggle-btn:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.user-lex-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Database,
   Download,
@@ -10,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
   ShieldCheck,
   Trash2,
@@ -94,9 +97,13 @@ export function SettingsModal({
   const [newGroupColor, setNewGroupColor] = useState(GROUP_COLORS[4])
   const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [aiModels, setAiModels] = useState<AiModelInfo[]>([])
+  const [customModelMode, setCustomModelMode] = useState(false)
   const [aiCheckBusy, setAiCheckBusy] = useState(false)
   const [aiCheckMsg, setAiCheckMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [lexiconState, setLexiconState] = useState<LexiconStatusPayload | null>(null)
+  const [lexiconListOpen, setLexiconListOpen] = useState(false)
+  const [lexiconSearch, setLexiconSearch] = useState('')
+  const [lexiconVisibleLimit, setLexiconVisibleLimit] = useState(20)
   const [reindexBusy, setReindexBusy] = useState(false)
   const [lexiconMsg, setLexiconMsg] = useState<string | null>(null)
   const [ttsSampleBusy, setTtsSampleBusy] = useState(false)
@@ -122,6 +129,62 @@ export function SettingsModal({
       fetchLexiconStatus().then(setLexiconState)
     }
   }, [open, tab])
+
+  // Auto-discover available models silently when AI tab opens or provider/URL changes
+  useEffect(() => {
+    if (!open || tab !== 'ai') return
+    if (settings.aiProvider === 'openai-compat' && !settings.aiApiKey.trim()) return
+    let cancelled = false
+    setAiCheckBusy(true)
+    fetchAvailableAiModels({ baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey })
+      .then((res) => {
+        if (cancelled) return
+        if (res.ok && res.models) {
+          setAiModels(res.models)
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAiCheckBusy(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, tab, settings.aiProvider, settings.aiBaseUrl])
+
+  const presetModels = useMemo(() => {
+    const list =
+      settings.aiProvider === 'ollama'
+        ? [
+            { id: 'qwen3.5:9b', label: 'qwen3.5:9b（本机 24GB 推荐）' },
+            { id: 'qwen3:8b', label: 'qwen3:8b（轻量快速）' },
+            { id: 'qwen3:14b', label: 'qwen3:14b（深度理解）' },
+            { id: 'qwen2.5:7b', label: 'qwen2.5:7b（高速双语）' },
+            { id: 'gemma3:12b', label: 'gemma3:12b（纯英直觉推荐）' },
+            { id: 'llama3.1:8b', label: 'llama3.1:8b（英文均衡）' },
+          ]
+        : [
+            { id: 'deepseek-chat', label: 'deepseek-chat' },
+            { id: 'deepseek-reasoner', label: 'deepseek-reasoner' },
+            { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+            { id: 'gpt-4o-mini', label: 'gpt-4o-mini' },
+            { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash' },
+          ]
+    const detectedSet = new Set(aiModels.map((m) => m.id))
+    return list.filter((p) => !detectedSet.has(p.id))
+  }, [settings.aiProvider, aiModels])
+
+  const filteredUserLexicon = useMemo(() => {
+    const all = lexiconState?.userEntries ?? []
+    const q = lexiconSearch.trim().toLowerCase()
+    if (!q) return all
+    return all.filter(
+      (e) =>
+        e.term.toLowerCase().includes(q) ||
+        (e.zh || '').toLowerCase().includes(q) ||
+        (e.en || '').toLowerCase().includes(q)
+    )
+  }, [lexiconState, lexiconSearch])
 
   if (!open) return null
 
@@ -774,32 +837,68 @@ export function SettingsModal({
                     ) : (
                       <RefreshCw size={12} />
                     )}
-                    检测本机模型并测试连通
+                    刷新模型并测连通
                   </button>
                 </div>
 
-                {aiModels.length > 0 ? (
-                  <select
-                    value={settings.aiModel}
-                    onChange={(e) => update('aiModel', e.target.value)}
-                  >
-                    {aiModels.map((m) => (
-                      <option key={m.id} value={m.id} disabled={m.isEmbedding}>
-                        {m.id}
-                        {m.isEmbedding ? '（向量模型，不用于对话）' : ''}
-                      </option>
-                    ))}
-                    {!aiModels.some((m) => m.id === settings.aiModel) && settings.aiModel && (
-                      <option value={settings.aiModel}>{settings.aiModel}（当前配置）</option>
-                    )}
-                  </select>
-                ) : (
-                  <input
-                    placeholder="例如：qwen2.5:7b"
-                    value={settings.aiModel}
-                    onChange={(e) => update('aiModel', e.target.value)}
-                  />
-                )}
+                {(() => {
+                  const allKnownIds = new Set([
+                    ...aiModels.map((m) => m.id),
+                    ...presetModels.map((p) => p.id),
+                  ])
+                  const isKnown = allKnownIds.has(settings.aiModel)
+                  const selectVal = customModelMode ? '__custom__' : settings.aiModel || ''
+                  return (
+                    <>
+                      <select
+                        value={selectVal}
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setCustomModelMode(true)
+                          } else {
+                            setCustomModelMode(false)
+                            update('aiModel', e.target.value)
+                          }
+                        }}
+                      >
+                        {aiModels.length > 0 && (
+                          <optgroup label={`已检测到可用模型 (${aiModels.filter((m) => !m.isEmbedding).length})`}>
+                            {aiModels.map((m) => (
+                              <option key={m.id} value={m.id} disabled={m.isEmbedding}>
+                                {m.id}
+                                {m.isEmbedding ? '（向量模型，不用于对话）' : ' ✓ 已安装'}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {!isKnown && settings.aiModel && (
+                          <optgroup label="当前配置">
+                            <option value={settings.aiModel}>{settings.aiModel}（当前）</option>
+                          </optgroup>
+                        )}
+                        {presetModels.length > 0 && (
+                          <optgroup label="常用推荐模型">
+                            {presetModels.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <option value="__custom__">✏️ 手动输入自定义模型名…</option>
+                      </select>
+
+                      {customModelMode && (
+                        <input
+                          style={{ marginTop: 6 }}
+                          placeholder="输入自定义模型名称（如：qwen3:4b 或第三方模型 ID）"
+                          value={settings.aiModel}
+                          onChange={(e) => update('aiModel', e.target.value)}
+                        />
+                      )}
+                    </>
+                  )
+                })()}
               </div>
 
               <div className="setting-row">
@@ -870,28 +969,77 @@ export function SettingsModal({
                 {lexiconMsg && <div className="toast-ok">{lexiconMsg}</div>}
 
                 {lexiconState && lexiconState.userEntries.length > 0 && (
-                  <div className="user-lex-list">
-                    {lexiconState.userEntries.slice(0, 20).map((entry) => (
-                      <div key={entry.term} className="user-lex-row">
-                        <div className="user-lex-info">
-                          <strong>{entry.term}</strong>
-                          <span className="muted-sm">
-                            {entry.zh} · {entry.model || 'AI'} · ×{entry.seenCount || 1}
-                          </span>
+                  <div className="user-lex-collapsible">
+                    <button
+                      type="button"
+                      className="user-lex-toggle-btn"
+                      onClick={() => {
+                        setLexiconListOpen((v) => !v)
+                        setLexiconVisibleLimit(20)
+                      }}
+                    >
+                      <span>
+                        管理本地 AI 成长词条（共 {lexiconState.userEntries.length} 条，默认折叠不占渲染资源）
+                      </span>
+                      {lexiconListOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    </button>
+
+                    {lexiconListOpen && (
+                      <div className="user-lex-drawer">
+                        <div className="search-box">
+                          <Search size={13} />
+                          <input
+                            placeholder={`在 ${lexiconState.userEntries.length} 条成长词库中搜索短语或中文释义…`}
+                            value={lexiconSearch}
+                            onChange={(e) => {
+                              setLexiconSearch(e.target.value)
+                              setLexiconVisibleLimit(20)
+                            }}
+                          />
                         </div>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="从本地成长词库移除"
-                          onClick={async () => {
-                            const ok = await deleteUserLexiconEntry(entry.term)
-                            if (ok) fetchLexiconStatus().then(setLexiconState)
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+
+                        <div className="user-lex-list">
+                          {filteredUserLexicon.length === 0 ? (
+                            <div className="muted-sm" style={{ padding: '6px 4px' }}>
+                              未找到匹配词条
+                            </div>
+                          ) : (
+                            filteredUserLexicon.slice(0, lexiconVisibleLimit).map((entry) => (
+                              <div key={entry.term} className="user-lex-row">
+                                <div className="user-lex-info">
+                                  <strong>{entry.term}</strong>
+                                  <span className="muted-sm">
+                                    {entry.zh} · {entry.model || 'AI'} · ×{entry.seenCount || 1}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title="从本地成长词库移除"
+                                  onClick={async () => {
+                                    const ok = await deleteUserLexiconEntry(entry.term)
+                                    if (ok) fetchLexiconStatus().then(setLexiconState)
+                                  }}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        {filteredUserLexicon.length > lexiconVisibleLimit && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ width: '100%', fontSize: 12 }}
+                            onClick={() => setLexiconVisibleLimit((n) => n + 30)}
+                          >
+                            加载更多（已显示 {lexiconVisibleLimit} / {filteredUserLexicon.length} 条）
+                          </button>
+                        )}
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </div>
