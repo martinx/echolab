@@ -11,6 +11,7 @@ import type {
   VideoAiBundle,
   VideoDataset,
   VideoMeta,
+  VideoSourceMetadata,
 } from '../../src/types'
 import type { StorageRepository, UpsertAiItemInput } from './repository'
 import { cleanCaptionText } from '../../src/utils/transcriptParser'
@@ -27,6 +28,7 @@ interface VideoRow {
   expression_count: number
   tags_json: string
   recommended_start_slice: number
+  source_meta_json?: string | null
   dataset_json: string
   sort_order: number
   created_at: number
@@ -114,6 +116,12 @@ export class SqliteStore implements StorageRepository {
       CREATE INDEX IF NOT EXISTS idx_ai_items_lookup
         ON ai_items(video_id, profile_key, item_type);
     `)
+
+    // Safe additive migration for rich source metadata (channel, publishDate, category, chapters, etc.)
+    const cols = this.db.query<{ name: string }, []>('PRAGMA table_info(videos)').all()
+    if (!cols.some((c) => c.name === 'source_meta_json')) {
+      this.db.exec('ALTER TABLE videos ADD COLUMN source_meta_json TEXT;')
+    }
   }
 
   private mapProfileSummary(row: AiProfileRow): AiBundleSummary {
@@ -165,6 +173,15 @@ export class SqliteStore implements StorageRepository {
     } catch {
       tags = []
     }
+    let sourceMeta: VideoSourceMetadata | undefined
+    if (row.source_meta_json) {
+      try {
+        const parsed = JSON.parse(row.source_meta_json)
+        if (parsed && typeof parsed === 'object') sourceMeta = parsed as VideoSourceMetadata
+      } catch {
+        sourceMeta = undefined
+      }
+    }
     const bundles = aiBundles ?? this.listAiSummaries(row.id)
     return {
       id: row.id,
@@ -179,6 +196,7 @@ export class SqliteStore implements StorageRepository {
       tags,
       recommendedStartSlice: row.recommended_start_slice,
       ...(bundles.length > 0 ? { aiBundles: bundles } : {}),
+      ...(sourceMeta ? { sourceMeta } : {}),
     }
   }
 
@@ -266,14 +284,17 @@ export class SqliteStore implements StorageRepository {
     const createdAt = existing?.created_at ?? now
     const sortOrder = existing?.sort_order ?? (meta.id === 'demo-welcome' ? 100000 : 0)
 
+    const sourceMeta = meta.sourceMeta ?? dataset.sourceMeta ?? null
+    const sourceMetaJson = sourceMeta ? JSON.stringify(sourceMeta) : null
+
     this.db
       .query(
         `
         INSERT INTO videos (
           id, youtube_id, title, speakers, accent, duration_ts,
           slice_count, segment_count, expression_count, tags_json,
-          recommended_start_slice, dataset_json, sort_order, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          recommended_start_slice, source_meta_json, dataset_json, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           youtube_id = excluded.youtube_id,
           title = excluded.title,
@@ -285,6 +306,7 @@ export class SqliteStore implements StorageRepository {
           expression_count = excluded.expression_count,
           tags_json = excluded.tags_json,
           recommended_start_slice = excluded.recommended_start_slice,
+          source_meta_json = COALESCE(excluded.source_meta_json, videos.source_meta_json),
           dataset_json = excluded.dataset_json,
           updated_at = excluded.updated_at
         `
@@ -301,6 +323,7 @@ export class SqliteStore implements StorageRepository {
         meta.expressionCount ?? dataset.expressionCount ?? dataset.expressions.length,
         JSON.stringify(Array.isArray(meta.tags) ? meta.tags : []),
         meta.recommendedStartSlice ?? 0,
+        sourceMetaJson,
         JSON.stringify(dataset),
         sortOrder,
         createdAt,

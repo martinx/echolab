@@ -506,6 +506,20 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
             youtubeId: 'owfR2IAV-dk',
             title: 'Dario Amodei Interview',
             speakers: 'TIME',
+            channel: 'TIME',
+            channelUrl: 'https://www.youtube.com/@TIME',
+            publishDate: '2026-12-10',
+            category: 'News & Politics',
+            viewCount: 1280000,
+            durationSec: 3371,
+            captionType: 'manual-en',
+            captionLanguage: 'en',
+            description: 'Extended conversation on AI safety and scaling.',
+            tags: ['Anthropic', 'Dario Amodei', 'AI'],
+            chapters: [
+              { title: 'Opening', startSec: 0 },
+              { title: 'Scaling Laws', startSec: 5 },
+            ],
             cues: [
               { start: 0, end: 4.5, text: 'Let us see how AI scales under the hood.' },
               { start: 4.5, end: 9.2, text: 'Every model design comes with a trade-off.' },
@@ -516,12 +530,37 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       expect(extRes.status).toBe(200)
       const extData = (await extRes.json()) as {
         ok?: boolean
-        meta?: { id: string; expressionCount: number }
+        meta?: {
+          id: string
+          durationTs: string
+          expressionCount: number
+          sourceMeta?: {
+            channel?: string
+            publishDate?: string
+            category?: string
+            viewCount?: number
+            captionType?: string
+            chapterCount?: number
+            importedVia?: string
+          }
+        }
       }
       expect(extData.ok).toBe(true)
       expect(extData.meta?.id).toBe('owfR2IAV-dk')
+      expect(extData.meta?.durationTs).toBe('56:11')
       expect(extData.meta?.expressionCount).toBeGreaterThanOrEqual(2)
+      expect(extData.meta?.sourceMeta?.channel).toBe('TIME')
+      expect(extData.meta?.sourceMeta?.publishDate).toBe('2026-12-10')
+      expect(extData.meta?.sourceMeta?.category).toBe('News & Politics')
+      expect(extData.meta?.sourceMeta?.captionType).toBe('manual-en')
+      expect(extData.meta?.sourceMeta?.chapterCount).toBe(2)
+      expect(extData.meta?.sourceMeta?.importedVia).toBe('chrome-extension')
+      const persistedList = store.listVideos()
+      const persistedMeta = persistedList.find((v) => v.id === 'owfR2IAV-dk')
+      expect(persistedMeta?.sourceMeta?.publishDate).toBe('2026-12-10')
+      expect(persistedMeta?.sourceMeta?.viewCount).toBe(1280000)
       expect(store.getVideoDataset('owfR2IAV-dk')?.segments.length).toBeGreaterThanOrEqual(1)
+      expect(store.getVideoDataset('owfR2IAV-dk')?.sourceMeta?.category).toBe('News & Politics')
 
       // 5. Companion extension ZIP download endpoint (/api/extension/download)
       const dlRes = await app.handleRequest(

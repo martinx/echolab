@@ -61,6 +61,21 @@ export interface LocalMediaInfo {
   url: string
 }
 
+export interface VideoSourceMetadata {
+  channel?: string
+  channelUrl?: string
+  publishDate?: string
+  category?: string
+  viewCount?: number
+  thumbnailUrl?: string
+  description?: string
+  captionType?: 'manual-en' | 'auto-en' | 'other' | 'dom' | 'none'
+  captionLanguage?: string
+  chapterCount?: number
+  keywords?: string[]
+  importedVia?: 'chrome-extension' | 'yt-dlp' | 'manual' | 'pack'
+}
+
 export interface VideoMeta {
   id: string
   youtubeId: string
@@ -76,6 +91,7 @@ export interface VideoMeta {
   isCustom?: boolean
   aiBundles?: AiBundleSummary[]
   localMedia?: LocalMediaInfo | null
+  sourceMeta?: VideoSourceMetadata | null
 }
 
 export interface VideoDataset {
@@ -92,6 +108,7 @@ export interface VideoDataset {
   slices: Slice[]
   segments: Segment[]
   expressions: ExpressionItem[]
+  sourceMeta?: VideoSourceMetadata | null
 }
 
 /** Fully user-customizable wordbook group (no hardcoded union limits). */

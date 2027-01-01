@@ -9,6 +9,7 @@ import type {
   EchoLabOfflinePack,
   VideoDataset,
   VideoMeta,
+  VideoSourceMetadata,
 } from '../src/types'
 import { validateLexiconCandidate } from '../src/utils/lexiconValidator'
 import {
@@ -608,8 +609,23 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         }
 
         const title = String(payload.title || '').trim() || `YouTube Video ${youtubeId}`
+        const channel = String(payload.channel || payload.speakers || 'Speaker').trim()
         const speakers = String(payload.speakers || payload.channel || 'Speaker').trim()
         const rawTags = Array.isArray(payload.tags) ? payload.tags.map(String) : []
+        const category = String(payload.category || '').trim()
+        const channelUrl = String(payload.channelUrl || '').trim()
+        const publishDate = String(payload.publishDate || '').trim().slice(0, 10)
+        const thumbnailUrl = String(payload.thumbnailUrl || '').trim()
+        const description = String(payload.description || '').trim().slice(0, 1200)
+        const viewCount = Math.max(0, Math.round(Number(payload.viewCount) || 0))
+        const durationSec = Math.max(0, Math.round(Number(payload.durationSec) || 0))
+        const rawCapType = String(payload.captionType || '').trim()
+        const captionType = (
+          ['manual-en', 'auto-en', 'other', 'dom', 'none'].includes(rawCapType)
+            ? rawCapType
+            : undefined
+        ) as VideoSourceMetadata['captionType']
+        const captionLanguage = String(payload.captionLanguage || '').trim()
         const sliceSec = Math.max(30, Math.min(1800, Math.round(Number(payload.sliceSec) || 120)))
         const chapters = Array.isArray(payload.chapters)
           ? (payload.chapters as Array<{ title?: string; startSec?: number }>)
@@ -637,7 +653,8 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           )
         }
 
-        const inferred = inferMetadataFromRules(rootDir, title, speakers, rawTags)
+        const tagSignals = category ? [...rawTags, category] : rawTags
+        const inferred = inferMetadataFromRules(rootDir, title, speakers, tagSignals)
         const accent = String(payload.accent || '').trim() || inferred.accent
         const lexState = readLexiconState(rootDir)
         const extraLexicon: LexiconMatchEntry[] = lexState.userEntries.map((e) => ({
@@ -649,6 +666,21 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           en: e.en,
         }))
 
+        const sourceMeta: VideoSourceMetadata = {
+          channel,
+          ...(channelUrl ? { channelUrl } : {}),
+          ...(publishDate ? { publishDate } : {}),
+          ...(category ? { category } : {}),
+          ...(viewCount > 0 ? { viewCount } : {}),
+          ...(thumbnailUrl ? { thumbnailUrl } : {}),
+          ...(description ? { description } : {}),
+          ...(captionType ? { captionType } : {}),
+          ...(captionLanguage ? { captionLanguage } : {}),
+          ...(chapters.length > 0 ? { chapterCount: chapters.length } : {}),
+          ...(rawTags.length > 0 ? { keywords: rawTags.slice(0, 12) } : {}),
+          importedVia: 'chrome-extension',
+        }
+
         const { meta, dataset } = buildDatasetFromCues({
           youtubeId,
           title,
@@ -659,6 +691,8 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           chapters,
           targetSliceSeconds: sliceSec,
           extraLexicon,
+          durationSec,
+          sourceMeta,
         })
 
         const savedMeta = store.upsertVideo(meta, dataset)

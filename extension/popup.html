@@ -7,42 +7,69 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <!-- Dynamic macOS Liquid Glass ambient vibrancy backdrop -->
+    <div class="ambient-backdrop" aria-hidden="true">
+      <div class="ambient-orb orb-a"></div>
+      <div class="ambient-orb orb-b"></div>
+      <img id="ambientThumb" class="ambient-thumb" alt="" />
+      <div class="ambient-scrim"></div>
+    </div>
+
     <div class="shell">
       <header class="header">
         <div class="brand">
           <span class="dot"></span>
-          <strong>EchoLab</strong>
-          <span class="badge">Companion</span>
+          <strong class="brand-name">EchoLab</strong>
+          <span class="glass-pill badge">Companion</span>
+          <span id="versionPill" class="version-pill">v1.1.0</span>
         </div>
-        <span id="serverBadge" class="server-pill checking">检测本地服务...</span>
+        <span id="serverBadge" class="glass-pill server-pill checking">
+          <span class="status-dot"></span>
+          <span id="serverBadgeText">检测本地服务…</span>
+        </span>
       </header>
 
       <main class="body">
-        <div id="videoCard" class="video-card hidden">
-          <div class="video-id-row">
-            <span id="videoIdTag" class="mono-tag"></span>
-            <span id="videoChannel" class="muted"></span>
+        <!-- Rich YouTube Metadata Glass Card -->
+        <section id="videoCard" class="glass-card video-card hidden">
+          <div class="video-hero">
+            <div class="thumb-wrap">
+              <img id="videoThumb" class="video-thumb" alt="" />
+              <span id="videoDuration" class="duration-pill hidden"></span>
+            </div>
+            <div class="video-info">
+              <div id="videoTitle" class="video-title"></div>
+              <div id="videoByline" class="video-byline"></div>
+            </div>
           </div>
-          <div id="videoTitle" class="video-title"></div>
-        </div>
 
-        <div id="notYoutubeBox" class="hint-box hidden">
-          请先打开任意一个 YouTube 视频页面（<code>youtube.com/watch?v=...</code>），再点此图标一键导入到 EchoLab。
+          <div id="videoMetaChips" class="meta-chips">
+            <span id="videoIdTag" class="chip mono-chip"></span>
+            <span id="captionChip" class="chip caption-chip hidden"></span>
+            <span id="chapterChip" class="chip chapter-chip hidden"></span>
+            <span id="categoryChip" class="chip category-chip hidden"></span>
+          </div>
+
+          <div id="videoTagsRow" class="tags-row hidden"></div>
+        </section>
+
+        <div id="notYoutubeBox" class="glass-card hint-box hidden">
+          请先打开任意一个 YouTube 视频页面（<code>youtube.com/watch?v=...</code>），再点此图标一键采集元数据并导入到 EchoLab。
         </div>
 
         <div class="actions">
           <button id="sendBtn" class="btn btn-primary" disabled>
-            一键发送到 EchoLab
+            <span class="btn-label">一键发送到 EchoLab</span>
           </button>
-          <button id="openStudioBtn" class="btn btn-ghost">
-            打开 EchoLab
+          <button id="openStudioBtn" class="btn btn-glass">
+            打开工作台
           </button>
         </div>
 
-        <div class="sync-card">
+        <section class="glass-card sync-card">
           <div class="sync-card-head">
             <span class="sync-card-title">离线视频 / 音频缓存解锁</span>
-            <span id="cookiesBadge" class="cookie-pill">未同步</span>
+            <span id="cookiesBadge" class="glass-pill cookie-pill">未同步</span>
           </div>
           <p class="sync-card-desc">
             若后台缓存离线视频/音频提示需要 YouTube 登录校验，点下方按钮直接同步本机登录态（仅存本机，绝不上传云端）。
@@ -50,18 +77,18 @@
           <button id="syncCookiesBtn" class="btn btn-secondary-full" disabled>
             一键同步 YouTube 登录态到本机
           </button>
-        </div>
+        </section>
 
         <div id="statusBox" class="status-box hidden"></div>
 
-        <details class="settings-box">
+        <details class="glass-details">
           <summary>本地服务地址设置</summary>
           <div class="field-row">
             <input id="serverUrlInput" type="url" placeholder="http://127.0.0.1:5175" />
-            <button id="saveServerBtn" class="btn btn-sm">保存</button>
+            <button id="saveServerBtn" class="btn btn-sm btn-glass">保存</button>
           </div>
           <p class="tiny-hint">
-            直接复用当前浏览器已登录的 YouTube 页面字幕，无需配置 <code>cookies.txt</code>、macOS 权限或 <code>yt-dlp</code>。
+            直接复用当前浏览器已登录的 YouTube 页面元数据、章节与字幕，无需配置 <code>cookies.txt</code>、macOS 权限或 <code>yt-dlp</code>。
           </p>
         </details>
       </main>

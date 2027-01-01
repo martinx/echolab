@@ -1431,9 +1431,34 @@ export function LibraryModal({
                                 {deleteErr}
                               </div>
                             )}
-                            <div className="lib-meta">
+                            <div className="lib-meta" title={v.sourceMeta?.description || undefined}>
                               <span>{v.speakers}</span> · <span>{v.accent}</span> ·{' '}
                               <span>{v.durationTs}</span>
+                              {v.sourceMeta?.publishDate && (
+                                <>
+                                  {' '}· <span>{v.sourceMeta.publishDate}</span>
+                                </>
+                              )}
+                              {v.sourceMeta?.category && (
+                                <>
+                                  {' '}· <span>{v.sourceMeta.category}</span>
+                                </>
+                              )}
+                              {(v.sourceMeta?.chapterCount ?? 0) >= 2 && (
+                                <>
+                                  {' '}· <span>{v.sourceMeta?.chapterCount} 章节</span>
+                                </>
+                              )}
+                              {v.sourceMeta?.captionType === 'manual-en' && (
+                                <>
+                                  {' '}· <span>人工字幕</span>
+                                </>
+                              )}
+                              {v.sourceMeta?.captionType === 'auto-en' && (
+                                <>
+                                  {' '}· <span>自动字幕</span>
+                                </>
+                              )}
                             </div>
                             <div className="lib-tags">
                               {v.tags.map((t) => (

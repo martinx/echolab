@@ -1,4 +1,11 @@
-import type { ExpressionItem, Segment, Slice, VideoDataset, VideoMeta } from '../types'
+import type {
+  ExpressionItem,
+  Segment,
+  Slice,
+  VideoDataset,
+  VideoMeta,
+  VideoSourceMetadata,
+} from '../types'
 import { getBuiltinLexiconEntries } from './lexicon'
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -249,6 +256,8 @@ export function buildDatasetFromCues(params: {
   chapters?: Array<{ title: string; startSec: number }>
   targetSliceSeconds?: number
   extraLexicon?: LexiconMatchEntry[]
+  durationSec?: number
+  sourceMeta?: VideoSourceMetadata | null
 }): { meta: VideoMeta; dataset: VideoDataset } {
   const defaultSpeaker = params.speakers.split(',')[0]?.trim() || 'Speaker'
   const normalized: RawCue[] = []
@@ -353,7 +362,8 @@ export function buildDatasetFromCues(params: {
 
   const slices = buildSlicesFromSegments(segments, params.targetSliceSeconds ?? 120, 'slice')
   const expressions = Array.from(exprMap.values()).sort((a, b) => b.count - a.count)
-  const durationSec = segments[segments.length - 1]?.end ?? 0
+  const lastCueEnd = segments[segments.length - 1]?.end ?? 0
+  const durationSec = Math.max(lastCueEnd, Number(params.durationSec) || 0)
   const durationTs = formatSecToTs(durationSec)
 
   const dataset: VideoDataset = {
@@ -370,6 +380,7 @@ export function buildDatasetFromCues(params: {
     slices,
     segments,
     expressions,
+    ...(params.sourceMeta ? { sourceMeta: params.sourceMeta } : {}),
   }
 
   const meta: VideoMeta = {
@@ -384,6 +395,7 @@ export function buildDatasetFromCues(params: {
     expressionCount: expressions.length,
     tags: params.tags.length ? params.tags : [dataset.accent],
     recommendedStartSlice: 0,
+    ...(params.sourceMeta ? { sourceMeta: params.sourceMeta } : {}),
   }
 
   return { meta, dataset }
