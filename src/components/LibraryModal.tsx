@@ -45,6 +45,9 @@ interface Props {
   ) => Promise<{ ok: boolean; error?: string }>
 }
 
+const CHROME_STORE_URL =
+  'https://chromewebstore.google.com/detail/hfelfahdalkblfcpkkgpcgoceanankjl'
+
 const ACCENT_SUGGESTIONS = [
   'US English',
   'British English',
@@ -809,7 +812,28 @@ export function LibraryModal({
                       </p>
                       <ol className="wizard-steps">
                         <li>
-                          <span>打开浏览器扩展页，并开启右上角「开发者模式」</span>
+                          <span>下载插件包并双击解压（或等商店过审后直接从 Chrome 商店安装）</span>
+                          <div className="wizard-btn-row">
+                            <a
+                              className="wizard-inline-btn wizard-inline-primary"
+                              href="/api/extension/download"
+                              download="echolab-companion-extension.zip"
+                            >
+                              <Download size={12} /> 下载插件包 (.zip)
+                            </a>
+                            <a
+                              className="wizard-inline-btn wizard-inline-link"
+                              href={CHROME_STORE_URL}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Chrome Web Store 审核通过后可直接一键安装"
+                            >
+                              <ExternalLink size={12} /> Chrome 商店
+                            </a>
+                          </div>
+                        </li>
+                        <li>
+                          <span>打开扩展页开启右上角「开发者模式」→ 点「加载已解压的扩展程序」选中解压后的文件夹</span>
                           <button
                             type="button"
                             className="wizard-inline-btn"
@@ -819,24 +843,6 @@ export function LibraryModal({
                             {copiedKey === 'extUrl'
                               ? '已复制，去地址栏粘贴回车'
                               : '复制 chrome://extensions/'}
-                          </button>
-                        </li>
-                        <li>
-                          <span>点「加载已解压的扩展程序」，选择插件目录（macOS 弹窗内按 ⌘⇧G 粘贴路径）</span>
-                          <button
-                            type="button"
-                            className="wizard-inline-btn"
-                            onClick={() =>
-                              void copyGuideText(
-                                'extPath',
-                                authGuide.extensionDir || 'extension'
-                              )
-                            }
-                          >
-                            {copiedKey === 'extPath' ? <Check size={12} /> : <Copy size={12} />}
-                            {copiedKey === 'extPath'
-                              ? '已复制插件路径'
-                              : '复制插件目录路径'}
                           </button>
                         </li>
                         <li>

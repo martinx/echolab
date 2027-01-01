@@ -19,6 +19,7 @@ import {
 } from '../src/utils/transcriptParser'
 import type { AiItemType, StorageRepository } from './storage/repository'
 import { SqliteStore } from './storage/sqliteStore'
+import { buildZipFromDirectory } from './utils/zipBuilder'
 
 const MAX_BODY_BYTES = 256 * 1024 // 256 KB default API body cap
 const MAX_PACK_BODY_BYTES = 25 * 1024 * 1024 // 25 MB cap for importing offline course packs
@@ -523,6 +524,25 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
           200,
           extCors
         )
+      }
+
+      // 0a. Download browser companion extension as ready-to-unzip ZIP (works in dev & Docker without `zip` CLI)
+      if (pathname === '/api/extension/download') {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const extDir = path.resolve(rootDir, 'extension')
+        if (!fs.existsSync(path.join(extDir, 'manifest.json'))) {
+          return jsonResponse({ ok: false, error: '未找到伴侣插件目录' }, 404)
+        }
+        const zipBytes = buildZipFromDirectory(extDir, 'echolab-companion')
+        return new Response(zipBytes, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': 'attachment; filename="echolab-companion-extension.zip"',
+            'Content-Length': String(zipBytes.byteLength),
+            'Cache-Control': 'no-cache',
+          },
+        })
       }
 
       // 0b. Direct Transcript Import API (used by EchoLab Chrome Companion Extension — zero cookies.txt / zero yt-dlp!)

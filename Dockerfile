@@ -27,6 +27,7 @@ COPY server ./server
 COPY src ./src
 COPY scripts ./scripts
 COPY lexicon ./lexicon
+COPY extension ./extension
 COPY public ./public
 
 RUN mkdir -p /app/data /app/.cache/tts

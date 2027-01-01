@@ -232,6 +232,9 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
 
   test('HTTP server routes enforce delete guards (400/404), AI item persistence, and pack export', async () => {
     const tmp = makeTempDir()
+    fs.mkdirSync(path.join(tmp, 'extension'), { recursive: true })
+    fs.writeFileSync(path.join(tmp, 'extension', 'manifest.json'), '{"manifest_version":3,"version":"1.0.0"}')
+    fs.writeFileSync(path.join(tmp, 'extension', 'popup.js'), 'console.log("ok")')
     const store = new SqliteStore(path.join(tmp, 'test.db'))
     const { meta, dataset } = makeSampleVideo('vidHttpTest1')
     store.upsertVideo(meta, dataset)
@@ -348,7 +351,22 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       expect(extData.meta?.expressionCount).toBeGreaterThanOrEqual(2)
       expect(store.getVideoDataset('owfR2IAV-dk')?.segments.length).toBeGreaterThanOrEqual(1)
 
-      // 5. Delete video cascades cleanly
+      // 5. Companion extension ZIP download endpoint (/api/extension/download)
+      const dlRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/extension/download')
+      )
+      expect(dlRes.status).toBe(200)
+      expect(dlRes.headers.get('content-type')).toBe('application/zip')
+      const zipBuf = new Uint8Array(await dlRes.arrayBuffer())
+      expect(zipBuf[0]).toBe(0x50)
+      expect(zipBuf[1]).toBe(0x4b)
+      expect(zipBuf[2]).toBe(0x03)
+      expect(zipBuf[3]).toBe(0x04)
+      const zipText = new TextDecoder('latin1').decode(zipBuf)
+      expect(zipText).toContain('echolab-companion/manifest.json')
+      expect(zipText).toContain('echolab-companion/popup.js')
+
+      // 6. Delete video cascades cleanly
       const delOk = await app.handleRequest(
         new Request('http://127.0.0.1/api/videos/delete', {
           method: 'POST',
