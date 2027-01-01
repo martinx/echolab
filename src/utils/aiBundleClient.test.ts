@@ -118,6 +118,15 @@ describe('aiBundleClient multi-model isolation, offline fallback & GPU preemptio
     expect(isInteractiveAiBusy()).toBe(false)
   })
 
+  test('acquireInteractiveAiSlot self-heals via TTL lease if a caller leaks without releasing', async () => {
+    // Simulate a leaked slot (e.g. HMR reload or hung SSE stream) with a short 60ms TTL
+    acquireInteractiveAiSlot(60)
+    expect(isInteractiveAiBusy()).toBe(true)
+
+    await waitForInteractiveAiIdle(() => false, 10)
+    expect(isInteractiveAiBusy()).toBe(false)
+  })
+
   test('getVideoOfflinePackExportStatus blocks empty or partial packs and allows only 100% completed profiles', () => {
     // 0 profiles -> blocked
     const empty = getVideoOfflinePackExportStatus({ sliceCount: 40, aiBundles: [] })

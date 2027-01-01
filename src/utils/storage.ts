@@ -60,6 +60,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   importCookiesFile: '',
   targetSliceSeconds: 120,
   aiEnabled: true,
+  aiAssistantName: '小回声',
   aiProvider: 'ollama',
   aiBaseUrl: 'http://127.0.0.1:11434/v1',
   aiModel: 'qwen3.5:9b',
@@ -89,6 +90,7 @@ const EXPORTABLE_SETTING_KEYS: Array<keyof AppSettings> = [
   'quickClickAddsToWordbook',
   'targetSliceSeconds',
   'aiEnabled',
+  'aiAssistantName',
   'aiProvider',
   'aiBaseUrl',
   'aiModel',
@@ -280,6 +282,11 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(settings: AppSettings): StorageWriteResult {
   return safeSetItem(SETTINGS_KEY, JSON.stringify(settings))
+}
+
+export function getAiAssistantLabel(settings?: Pick<AppSettings, 'aiAssistantName'> | null): string {
+  const custom = (settings?.aiAssistantName || '').trim()
+  return custom || '小回声'
 }
 
 export function loadPlaybackPrefs(fallbackSettings?: AppSettings): PlaybackPrefs {

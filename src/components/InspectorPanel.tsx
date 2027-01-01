@@ -55,6 +55,7 @@ import {
   findRelatedIdiomsAndPhrases,
 } from '../utils/dictionary'
 import { createLatestRequestGuard, type InspectorMode } from '../utils/asyncGuard'
+import { getAiAssistantLabel } from '../utils/storage'
 import { extractSentenceKeyWords } from '../utils/syncTime'
 import { playNaturalSpeech, prefetchNaturalSpeech } from '../utils/ttsPlayer'
 
@@ -195,11 +196,19 @@ export function InspectorPanel({
     settings.targetSliceSeconds,
   ])
   const allowOfflineFallback = !settings.aiEnabled || videoId === 'demo-welcome'
+  const assistantName = getAiAssistantLabel(settings)
 
   const termAiGuardRef = useRef(createLatestRequestGuard())
   const termAiAbortRef = useRef<AbortController | null>(null)
   const sentAiGuardRef = useRef(createLatestRequestGuard())
   const sentAiAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      termAiAbortRef.current?.abort()
+      sentAiAbortRef.current?.abort()
+    }
+  }, [])
 
   const setEditorOpenSynced = useCallback(
     (next: boolean) => {
@@ -728,9 +737,9 @@ export function InspectorPanel({
               </div>
 
               {sentAiLoading && !sentAi ? (
-                <div className="ai-loading-card">
+                <div className="ai-loading-card" title={`当前引擎：${settings.aiModel}`}>
                   <Loader2 size={15} className="spin" />
-                  <span>本机 {settings.aiModel} 正在拆解整句意译与连读...</span>
+                  <span>{assistantName}正在拆解整句意译与连读...</span>
                 </div>
               ) : sentAiError ? (
                 <div className="empty-sense-box">
@@ -744,8 +753,8 @@ export function InspectorPanel({
               ) : sentAi ? (
                 <>
                   <div className="sense-card sense-card-ai">
-                    <div className="sense-card-label">
-                      地道意译 ({sentAi.model})
+                    <div className="sense-card-label" title={`底层模型：${sentAi.model}`}>
+                      {assistantName} · 地道意译
                       {sentAiLoading
                         ? ' · 实时流式输出中...'
                         : sentAiIsOfflineFallback
@@ -804,7 +813,7 @@ export function InspectorPanel({
                   disabled={!settings.aiEnabled}
                   onClick={() => void runSentenceAi(false)}
                 >
-                  <Bot size={14} /> AI 精讲本整句（{settings.aiModel}）
+                  <Sparkles size={14} /> 让{assistantName}精讲本整句
                 </button>
               )}
             </div>
@@ -1023,8 +1032,11 @@ export function InspectorPanel({
           {activeTab === 'ai' && (
             <div className="inspector-tab-body inspector-scroll">
               <div className="ai-bar-meta">
-                <span className="ai-model-pill">
-                  <Bot size={12} /> {aiAnalysis?.model || settings.aiModel}
+                <span
+                  className="ai-model-pill"
+                  title={`当前引擎：${aiAnalysis?.model || settings.aiModel}（可在设置中自定义助教昵称或切换模型）`}
+                >
+                  <Sparkles size={12} /> {assistantName}
                   {aiLoading
                     ? ' · 实时输出中...'
                     : aiIsOfflineFallback
@@ -1072,10 +1084,10 @@ export function InspectorPanel({
                   </button>
                 </div>
               ) : aiLoading && !aiAnalysis ? (
-                <div className="ai-loading-card">
+                <div className="ai-loading-card" title={`当前引擎：${settings.aiModel}`}>
                   <Loader2 size={16} className="spin" />
                   <div>
-                    <div>本机 {settings.aiModel} 正在连接并流式精讲「{inspected.term}」...</div>
+                    <div>{assistantName}正在流式精讲「{inspected.term}」...</div>
                     <div className="muted-sm">首字约 1–2 秒实时呈现，完成后自动缓存下次秒开</div>
                   </div>
                 </div>
@@ -1178,13 +1190,14 @@ export function InspectorPanel({
                 </>
               ) : (
                 <div className="empty-sense-box">
-                  <p className="muted-sm">点击下方按钮，调用本机 {settings.aiModel} 结合原句精讲此词。</p>
+                  <p className="muted-sm">点击下方按钮，让{assistantName}结合原句精讲此词。</p>
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={() => void runAiExplain(false)}
+                    title={`当前引擎：${settings.aiModel}`}
                   >
-                    <Bot size={14} /> 开始 AI 语境精讲
+                    <Sparkles size={14} /> 让{assistantName}精讲此词
                   </button>
                 </div>
               )}

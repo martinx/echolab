@@ -52,12 +52,14 @@ export function makeTermBundleItemKey(segId: string, term: string): string {
  * Interactive GPU priority coordination:
  * Whenever the user clicks a manual AI action (term deep-dive, sentence spotlight, retell),
  * the background preloader immediately pauses & yields Ollama GPU until the interactive request finishes.
+ * Uses unique token slots with an automatic TTL safety lease so an HMR reload or dropped stream
+ * can NEVER permanently wedge the background preloader in "waiting for foreground AI".
  */
-let interactiveCount = 0
+const activeInteractiveSlots = new Map<symbol, ReturnType<typeof setTimeout>>()
 const interactiveListeners = new Set<(busy: boolean) => void>()
 
 export function isInteractiveAiBusy(): boolean {
-  return interactiveCount > 0
+  return activeInteractiveSlots.size > 0
 }
 
 export function subscribeInteractiveAiBusy(fn: (busy: boolean) => void): () => void {
@@ -180,20 +182,26 @@ export function getVideoOfflinePackExportStatus(v: Pick<VideoMeta, 'sliceCount' 
   }
 }
 
-export function acquireInteractiveAiSlot(): () => void {
-  interactiveCount += 1
-  if (interactiveCount === 1) {
-    interactiveListeners.forEach((fn) => fn(true))
-  }
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    interactiveCount = Math.max(0, interactiveCount - 1)
-    if (interactiveCount === 0) {
+export function acquireInteractiveAiSlot(maxHoldMs = 75_000): () => void {
+  const token = Symbol('interactive-ai-slot')
+  const wasIdle = activeInteractiveSlots.size === 0
+
+  const release = () => {
+    const timer = activeInteractiveSlots.get(token)
+    if (!timer) return
+    clearTimeout(timer)
+    activeInteractiveSlots.delete(token)
+    if (activeInteractiveSlots.size === 0) {
       interactiveListeners.forEach((fn) => fn(false))
     }
   }
+
+  const safetyTimer = setTimeout(release, Math.max(50, maxHoldMs))
+  activeInteractiveSlots.set(token, safetyTimer)
+  if (wasIdle) {
+    interactiveListeners.forEach((fn) => fn(true))
+  }
+  return release
 }
 
 /**

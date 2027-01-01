@@ -23,6 +23,7 @@ import {
   type DubScope,
 } from '../utils/dubbingSync'
 import { evaluateSpeech } from '../utils/speechDiff'
+import { getAiAssistantLabel } from '../utils/storage'
 import { playNaturalSpeech } from '../utils/ttsPlayer'
 import type { SyncedDubRecordOpts, VideoWithDubPlaybackOpts } from './YouTubePlayer'
 
@@ -187,6 +188,7 @@ export function RecorderPanel({
   const autoStopAtEndRef = useRef(autoStopAtEnd)
   autoStopAtEndRef.current = autoStopAtEnd
 
+  const assistantName = getAiAssistantLabel(settings)
   const dubRange = useMemo(
     () => resolveDubRange(dubScope, segment, slice),
     [dubScope, segment, slice]
@@ -670,7 +672,7 @@ export function RecorderPanel({
             type="button"
             className={practiceMode === 'retell' ? 'rec-mode-btn active' : 'rec-mode-btn'}
             onClick={() => setPracticeMode('retell')}
-            title={`用本机 ${settings.aiModel} 润色你的自由英语复述`}
+            title={`让${assistantName}（${settings.aiModel}）润色你的自由英语复述`}
           >
             <Bot size={12} /> 自由复述 AI
           </button>
@@ -861,9 +863,9 @@ export function RecorderPanel({
         </>
       ) : (
         <div className="retell-panel">
-          <div className="muted-sm">
-            听完本段切分后，用自己的英文口述总结（按 V 录音，或直接微调识别文本），由本机{' '}
-            <strong>{settings.aiModel}</strong> 做中式表达诊断与 Native 重写：
+          <div className="muted-sm" title={`当前引擎：${settings.aiModel}`}>
+            听完本段切分后，用自己的英文口述总结（按 V 录音，或直接微调识别文本），由{' '}
+            <strong>{assistantName}</strong> 做中式表达诊断与 Native 重写：
           </div>
           <textarea
             className="retell-textarea"

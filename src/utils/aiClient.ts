@@ -351,43 +351,66 @@ async function callLocalAiChatStream(
   }
 
   const reader = res.body.getReader()
+  const onAbortCancel = () => {
+    void reader.cancel().catch(() => {})
+  }
+  opts.signal?.addEventListener('abort', onAbortCancel, { once: true })
+  const streamWatchdog = setTimeout(() => {
+    void reader.cancel().catch(() => {})
+  }, 90_000)
+
   const decoder = new TextDecoder()
   let buffer = ''
   let accumulated = ''
   let resolvedModel = settings.aiModel
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const events = buffer.split('\n\n')
-    buffer = events.pop() ?? ''
+  try {
+    while (true) {
+      if (opts.signal?.aborted) {
+        const abortErr = new Error('Aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const events = buffer.split('\n\n')
+      buffer = events.pop() ?? ''
 
-    for (const evt of events) {
-      for (const rawLine of evt.split('\n')) {
-        const line = rawLine.trim()
-        if (!line.startsWith('data:')) continue
-        const payloadStr = line.slice(5).trim()
-        if (!payloadStr) continue
-        try {
-          const obj = JSON.parse(payloadStr) as {
-            delta?: string
-            done?: boolean
-            model?: string
-            error?: string
-          }
-          if (obj.error) throw new Error(obj.error)
-          if (obj.model) resolvedModel = obj.model
-          if (obj.delta) {
-            accumulated += obj.delta
-            opts.onAccumulated?.(accumulated, resolvedModel)
-          }
-        } catch (err) {
-          if (err instanceof Error && !err.message.includes('JSON')) {
-            throw err
+      for (const evt of events) {
+        for (const rawLine of evt.split('\n')) {
+          const line = rawLine.trim()
+          if (!line.startsWith('data:')) continue
+          const payloadStr = line.slice(5).trim()
+          if (!payloadStr) continue
+          try {
+            const obj = JSON.parse(payloadStr) as {
+              delta?: string
+              done?: boolean
+              model?: string
+              error?: string
+            }
+            if (obj.error) throw new Error(obj.error)
+            if (obj.model) resolvedModel = obj.model
+            if (obj.delta) {
+              accumulated += obj.delta
+              opts.onAccumulated?.(accumulated, resolvedModel)
+            }
+          } catch (err) {
+            if (err instanceof Error && !err.message.includes('JSON')) {
+              throw err
+            }
           }
         }
       }
+    }
+  } finally {
+    clearTimeout(streamWatchdog)
+    opts.signal?.removeEventListener('abort', onAbortCancel)
+    try {
+      reader.releaseLock()
+    } catch {
+      // ignore
     }
   }
 

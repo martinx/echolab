@@ -782,6 +782,22 @@ export function SettingsModal({
                 )}
               </div>
 
+              <div className="setting-row">
+                <div>
+                  <div className="setting-name">AI 助教昵称</div>
+                  <div className="setting-desc">
+                    主界面展示的友好名称（默认「小回声」），鼠标悬停随时可查看底层模型（如 {settings.aiModel || 'qwen3.5:9b'}）
+                  </div>
+                </div>
+                <input
+                  style={{ width: 160 }}
+                  maxLength={16}
+                  placeholder="小回声"
+                  value={settings.aiAssistantName ?? '小回声'}
+                  onChange={(e) => update('aiAssistantName', e.target.value)}
+                />
+              </div>
+
               {aiCheckMsg && (
                 <div className={aiCheckMsg.ok ? 'toast-ok' : 'error-banner'}>
                   <Bot size={13} className="inline-icon" /> {aiCheckMsg.text}

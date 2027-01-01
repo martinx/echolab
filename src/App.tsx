@@ -27,6 +27,7 @@ import {
   Settings,
   SkipBack,
   SkipForward,
+  Sparkles,
   Trash2,
   Volume2,
   X,
@@ -94,6 +95,7 @@ import { playNaturalSpeech, setActiveSpeechPlaybackRate } from './utils/ttsPlaye
 import {
   applySrsRating,
   deleteCustomVideo,
+  getAiAssistantLabel,
   GROUP_COLORS,
   loadCompletedSlices,
   loadCustomVideoDataset,
@@ -298,6 +300,7 @@ export function App() {
       settings.targetSliceSeconds,
     ]
   )
+  const assistantName = getAiAssistantLabel(settings)
 
   const playerRef = useRef<YouTubePlayerHandle | null>(null)
   const rangeEndCallbackRef = useRef<(() => void) | null>(null)
@@ -894,7 +897,7 @@ export function App() {
         activeSliceId: null,
         doneSlices: countSavedSlicesInTarget(),
         targetSlices: targetSlices.length,
-        currentLabel: '前台优先 · 等待当前 AI 完成',
+        currentLabel: `${assistantName}正在精讲，稍后继续备课…`,
         lastError: null,
       }))
       await waitForInteractiveAiIdle(() => cancelled, 800)
@@ -902,7 +905,7 @@ export function App() {
         setPreloadStatus((prev) => ({
           ...prev,
           yielding: false,
-          currentLabel: prev.yielding ? '恢复后台预热...' : prev.currentLabel,
+          currentLabel: prev.yielding ? `${assistantName}恢复后台备课…` : prev.currentLabel,
         }))
       }
     }
@@ -2515,11 +2518,17 @@ export function App() {
                 return (
                   <div className="sidebar-ai-footer">
                     <div className="sidebar-ai-head">
-                      <span className="sidebar-ai-model" title={`当前模型配置：${currentAiProfile.model} · ${formatSliceDurationLabel(currentAiProfile.sliceSeconds)}`}>
-                        <Bot size={13} className="brand-icon" />
-                        <strong>{currentAiProfile.model}</strong>
+                      <span
+                        className="sidebar-ai-model"
+                        title={`当前引擎：${currentAiProfile.model}（${settings.aiProvider === 'ollama' ? '本机隐私运行' : '兼容接口'}）· 按 ${formatSliceDurationLabel(currentAiProfile.sliceSeconds)} 切分\n可在右上角「设置」中自定义助教昵称或切换模型`}
+                      >
+                        <Sparkles size={13} className="brand-icon" />
+                        <strong>{assistantName}</strong>
                       </span>
-                      <span className="sidebar-ai-counts">
+                      <span
+                        className="sidebar-ai-counts"
+                        title={`当前模型 ${currentAiProfile.model} 已备课 ${minedCount}/${totalSlicesCount} 段、${termsCount} 词精讲`}
+                      >
                         {minedCount}/{totalSlicesCount}段 · {termsCount}词
                         {totalProfiles > 1 ? ` · ${totalProfiles}套` : ''}
                       </span>
@@ -2532,25 +2541,25 @@ export function App() {
                       />
                     </div>
 
-                    <div className="sidebar-ai-status-line" title={preloadStatus.lastError || [preloadStatus.etaText, preloadStatus.currentLabel].filter(Boolean).join(' · ') || ''}>
+                    <div className="sidebar-ai-status-line" title={preloadStatus.lastError || [preloadStatus.etaText, preloadStatus.currentLabel, `底层模型：${currentAiProfile.model}`].filter(Boolean).join(' · ')}>
                       {preloadStatus.running ? (
                         <span className="sidebar-ai-live">
                           <Loader2 size={11} className="spin inline-icon" />{' '}
                           {preloadStatus.yielding
                             ? preloadStatus.currentLabel
-                            : `预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices}${preloadStatus.etaText ? ` · ${preloadStatus.etaText}` : ''} · ${preloadStatus.currentLabel}${preloadStatus.stepStartedAt && preloadElapsedSec > 0 ? ` (${preloadElapsedSec}s)` : ''}`}
+                            : `备课 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices}${preloadStatus.etaText ? ` · ${preloadStatus.etaText}` : ''} · ${preloadStatus.currentLabel}${preloadStatus.stepStartedAt && preloadElapsedSec > 0 ? ` (${preloadElapsedSec}s)` : ''}`}
                         </span>
                       ) : preloadStatus.lastError ? (
                         <span className="sidebar-ai-warn">{preloadStatus.lastError}</span>
                       ) : isComplete ? (
                         <span className="sidebar-ai-done">
-                          ✓ 全片 AI 已就绪（可在视频库 ⌘K 导出离线包）
+                          ✓ 本片已备好课（可在视频库 ⌘K 导出离线包）
                         </span>
                       ) : preloadPaused ? (
-                        <span className="sidebar-ai-muted">已暂停后台预热</span>
+                        <span className="sidebar-ai-muted">已暂停后台备课</span>
                       ) : (
                         <span className="sidebar-ai-muted">
-                          窗口已就绪 · 点「预热全片」可生成完整离线包
+                          前几段已备好课 · 点「全片备课」生成离线包
                         </span>
                       )}
                     </div>
@@ -2562,7 +2571,7 @@ export function App() {
                             type="button"
                             className="tiny-action-btn"
                             onClick={() => setPreloadPaused((p) => !p)}
-                            title={preloadPaused ? '继续后台异步预热 AI 解析' : '暂停后台预热'}
+                            title={preloadPaused ? `让${assistantName}继续后台异步备课` : `暂停${assistantName}后台备课`}
                           >
                             {preloadPaused ? <Play size={11} /> : <Pause size={11} />}
                             {preloadPaused ? '继续' : '暂停'}
@@ -2578,18 +2587,18 @@ export function App() {
                               if (dataset.id === 'demo-welcome') setPreloadForceDemo(true)
                               setPreloadNonce((n) => n + 1)
                             }}
-                            title="后台排队预热该视频的全部切分，完成后可在视频库 (⌘K) 导出完整离线包"
+                            title={`让${assistantName}（${currentAiProfile.model}）后台备完全片，完成后可在视频库 (⌘K) 导出完整离线包`}
                           >
                             {preloadFullVideo && !preloadStatus.running
-                              ? `继续全片 (${totalSlicesCount - minedCount}段)`
-                              : `预热全片 (${effectiveSlices.length}段)`}
+                              ? `继续备课 (${totalSlicesCount - minedCount}段)`
+                              : `全片备课 (${effectiveSlices.length}段)`}
                           </button>
                         )}
                         <button
                           type="button"
                           className="tiny-action-btn"
                           onClick={() => void handleRegenerateCurrentProfile()}
-                          title="仅重新生成当前模型 + 当前切分时长的 AI 解析（其他模型已生成的解析不受影响）"
+                          title={`仅重新生成当前配置（${currentAiProfile.model} + ${formatSliceDurationLabel(currentAiProfile.sliceSeconds)}），其他模型结果不受影响`}
                         >
                           <RefreshCw size={11} /> 重算
                         </button>

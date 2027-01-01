@@ -139,6 +139,7 @@ export interface AppSettings {
   importCookiesFile: string
   targetSliceSeconds: number
   aiEnabled: boolean
+  aiAssistantName: string
   aiProvider: 'ollama' | 'openai-compat'
   aiBaseUrl: string
   aiModel: string
