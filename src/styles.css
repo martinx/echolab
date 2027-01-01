@@ -4540,41 +4540,213 @@ button {
 .dlg-header-controls {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.dlg-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(148, 163, 184, 0.18);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .dlg-seg-switch {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  height: 32px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.88);
+  box-sizing: border-box;
 }
 
 .dlg-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
   border: none;
   background: transparent;
   color: #94a3b8;
   font-size: 12px;
   font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 7px;
+  padding: 0 9px;
+  border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.dlg-seg-btn:hover {
+.dlg-seg-btn:hover:not(:disabled) {
   color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.dlg-seg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .dlg-seg-btn.active {
-  background: rgba(56, 189, 248, 0.2);
+  background: rgba(56, 189, 248, 0.18);
   color: #e0f2fe;
   box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.42);
+}
+
+/* Unified 32px toolbar button system for model picker, audio/blind toggles, history, new & close */
+.dlg-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.88);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.dlg-ctrl-btn:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.4);
+  color: #f8fafc;
+}
+
+.dlg-ctrl-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dlg-ctrl-btn.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.46);
+  color: #e0f2fe;
+}
+
+.dlg-ctrl-btn.icon-only {
+  width: 32px;
+  padding: 0;
+}
+
+.dlg-ctrl-btn.close-btn {
+  color: #94a3b8;
+}
+
+.dlg-ctrl-btn.close-btn:hover {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fecaca;
+}
+
+.dlg-model-dropdown {
+  position: relative;
+  display: inline-flex;
+}
+
+.dlg-model-trigger {
+  max-width: 210px;
+}
+
+.dlg-model-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.dlg-model-chevron {
+  color: #94a3b8;
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.dlg-model-chevron.open {
+  transform: rotate(180deg);
+  color: #e0f2fe;
+}
+
+.dlg-model-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 210px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dlg-model-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dlg-model-item:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: #f8fafc;
+}
+
+.dlg-model-item.selected {
+  background: rgba(56, 189, 248, 0.18);
+  color: #e0f2fe;
+}
+
+.dlg-model-item-check {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #38bdf8;
+  flex-shrink: 0;
+}
+
+.dlg-model-item-name {
+  flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlg-model-default-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
 }
 
 .dlg-history-strip {

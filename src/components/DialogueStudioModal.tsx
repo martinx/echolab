@@ -3,7 +3,9 @@ import {
   AlertCircle,
   Award,
   Check,
+  ChevronDown,
   Clock,
+  Cpu,
   Download,
   Eye,
   EyeOff,
@@ -151,6 +153,8 @@ export function DialogueStudioModal({
   const [scope, setScope] = useState<DialogueScope>('video')
   const [selectedModel, setSelectedModel] = useState<string>(settings.aiModel)
   const [availableModels, setAvailableModels] = useState<string[]>([])
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const modelMenuRef = useRef<HTMLDivElement | null>(null)
   const [autoSpeak, setAutoSpeak] = useState(true)
   const [blindText, setBlindText] = useState(false)
   const [revealedTurnIds, setRevealedTurnIds] = useState<Record<string, boolean>>({})
@@ -173,6 +177,24 @@ export function DialogueStudioModal({
   }))
 
   const [selectedCoachTurnId, setSelectedCoachTurnId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!modelMenuOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [modelMenuOpen])
   const [rightTab, setRightTab] = useState<'turn' | 'progress'>('turn')
 
   // Voice + Text input state
@@ -762,60 +784,105 @@ export function DialogueStudioModal({
               </button>
             </div>
 
-            {/* On-demand Model selector */}
-            <select
-              className="tutor-model-select"
-              value={effectiveModel}
-              disabled={busy}
-              title="按需切换本场对谈模型（默认跟随全局主力模型）"
-              onChange={(e) => setSelectedModel(e.target.value)}
-            >
-              {modelOptions.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                  {m === settings.aiModel ? ' (默认)' : ''}
-                </option>
-              ))}
-            </select>
+            <span className="dlg-toolbar-sep" aria-hidden="true" />
+
+            {/* On-demand Model selector (custom dark frosted menu matching toolbar style) */}
+            <div ref={modelMenuRef} className="dlg-model-dropdown">
+              <button
+                type="button"
+                className={`dlg-ctrl-btn dlg-model-trigger ${modelMenuOpen ? 'active' : ''}`}
+                disabled={busy}
+                aria-haspopup="listbox"
+                aria-expanded={modelMenuOpen}
+                title="按需切换本场对谈模型（默认跟随全局主力模型）"
+                onClick={() => setModelMenuOpen((v) => !v)}
+              >
+                <Cpu size={13} />
+                <span className="dlg-model-label">
+                  {effectiveModel}
+                  {effectiveModel === settings.aiModel ? ' (默认)' : ''}
+                </span>
+                <ChevronDown
+                  size={13}
+                  className={`dlg-model-chevron ${modelMenuOpen ? 'open' : ''}`}
+                />
+              </button>
+              {modelMenuOpen && (
+                <div className="dlg-model-menu" role="listbox" aria-label="选择对谈模型">
+                  {modelOptions.map((m) => {
+                    const isSelected = m === effectiveModel
+                    const isDefault = m === settings.aiModel
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        className={`dlg-model-item ${isSelected ? 'selected' : ''}`}
+                        onClick={() => {
+                          setSelectedModel(m)
+                          setModelMenuOpen(false)
+                        }}
+                      >
+                        <span className="dlg-model-item-check">
+                          {isSelected ? <Check size={13} /> : null}
+                        </span>
+                        <span className="dlg-model-item-name">{m}</span>
+                        {isDefault && <span className="dlg-model-default-tag">默认</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
-              className={`dub-icon-toggle ${autoSpeak ? 'active' : ''}`}
+              className={`dlg-ctrl-btn icon-only ${autoSpeak ? 'active' : ''}`}
               title={autoSpeak ? '自动朗读 Native 回复：已开启（点击关闭）' : '自动朗读：已关闭（点击开启）'}
               onClick={() => setAutoSpeak((v) => !v)}
             >
-              {autoSpeak ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              {autoSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
             </button>
 
             <button
               type="button"
-              className={`dub-icon-toggle ${blindText ? 'active' : ''}`}
+              className={`dlg-ctrl-btn icon-only ${blindText ? 'active' : ''}`}
               title={blindText ? '盲听模式已开启（隐藏 Native 英文文字，点击单条偷看）' : '开启盲听模式（练纯听觉对话）'}
               onClick={() => setBlindText((v) => !v)}
             >
-              {blindText ? <EyeOff size={13} /> : <Eye size={13} />}
+              {blindText ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
+
+            <span className="dlg-toolbar-sep" aria-hidden="true" />
 
             <button
               type="button"
-              className={`tiny-action-btn ${historyOpen ? 'active' : ''}`}
+              className={`dlg-ctrl-btn ${historyOpen ? 'active' : ''}`}
               title="查看或恢复历史对谈记录"
               onClick={() => setHistoryOpen((v) => !v)}
             >
-              <History size={12} /> 历史({savedSessions.length})
+              <History size={13} />
+              <span>历史 ({savedSessions.length})</span>
             </button>
 
             <button
               type="button"
-              className="tiny-action-btn"
+              className="dlg-ctrl-btn"
               title="开启一场全新的对谈"
               onClick={() => startFreshSession(mode, scope)}
             >
-              <Plus size={12} /> 新对谈
+              <Plus size={13} />
+              <span>新对谈</span>
             </button>
 
-            <button type="button" className="icon-btn" onClick={handleClose} title="关闭 (Esc)">
-              <X size={17} />
+            <button
+              type="button"
+              className="dlg-ctrl-btn icon-only close-btn"
+              onClick={handleClose}
+              title="关闭 (Esc)"
+            >
+              <X size={15} />
             </button>
           </div>
         </header>
