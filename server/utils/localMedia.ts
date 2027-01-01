@@ -26,6 +26,59 @@ export function isValidMediaVideoId(videoId: string): boolean {
   return SAFE_ID_RE.test(videoId)
 }
 
+/**
+ * Build resilient yt-dlp arguments for caching local offline audio or 720p MP4 video.
+ * - Passes `--remote-components ejs:github` alongside `--js-runtimes` so yt-dlp 2026+
+ *   can solve YouTube's JS n-challenge (otherwise YouTube hides all audio/video formats).
+ * - Prioritizes `[language^=en]` audio tracks so multi-language AI-dubbed videos
+ *   always cache the original English audio instead of a higher-bitrate dubbed track.
+ * - Prioritizes H.264 (`avc1`) MP4 for instant universal browser/Safari/QuickTime playback.
+ */
+export function buildYtDlpMediaArgs(opts: {
+  mediaType: 'audio' | 'video'
+  outputTemplate: string
+  youtubeId: string
+  viaUvx?: boolean
+  proxy?: string
+  cookiesFile?: string
+  cookiesBrowser?: string
+  jsRuntime?: string | null
+}): string[] {
+  const baseArgs = opts.viaUvx ? ['yt-dlp'] : []
+  const formatSelector =
+    opts.mediaType === 'video'
+      ? 'bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[language^=en][ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[language^=en][ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio[language^=en]/best[height<=720][ext=mp4]/best[ext=mp4]/best'
+      : 'bestaudio[language^=en][ext=m4a]/bestaudio[language^=en][ext=webm]/bestaudio[language^=en]/bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio/best'
+
+  const args = [
+    ...baseArgs,
+    '-f',
+    formatSelector,
+    ...(opts.mediaType === 'video' ? ['--merge-output-format', 'mp4'] : []),
+    '--no-playlist',
+    '--no-warnings',
+    '-o',
+    opts.outputTemplate,
+  ]
+  if (opts.proxy && opts.proxy.trim()) {
+    args.push('--proxy', opts.proxy.trim())
+  }
+  if (opts.cookiesFile && opts.cookiesFile.trim()) {
+    args.push('--cookies', opts.cookiesFile.trim())
+  } else if (
+    opts.cookiesBrowser &&
+    opts.cookiesBrowser !== 'none' &&
+    opts.cookiesBrowser !== 'auto'
+  ) {
+    args.push('--cookies-from-browser', opts.cookiesBrowser.trim())
+  }
+  if (opts.jsRuntime) {
+    args.push('--js-runtimes', opts.jsRuntime, '--remote-components', 'ejs:github')
+  }
+  args.push(`https://www.youtube.com/watch?v=${opts.youtubeId}`)
+  return args
+}
+
 export function detectMediaExtAndKind(
   filename: string,
   mimeHint?: string

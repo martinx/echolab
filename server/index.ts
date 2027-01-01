@@ -22,6 +22,7 @@ import type { AiItemType, StorageRepository } from './storage/repository'
 import { SqliteStore } from './storage/sqliteStore'
 import {
   buildMediaRangeResponse,
+  buildYtDlpMediaArgs,
   deleteLocalMediaForVideo,
   detectMediaExtAndKind,
   findLocalMediaForVideo,
@@ -809,23 +810,6 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         fs.mkdirSync(mediaDir, { recursive: true })
         deleteLocalMediaForVideo(rootDir, videoId)
 
-        const baseArgs = ytdlpBin ? [] : ['yt-dlp']
-        const formatSelector =
-          mediaType === 'video'
-            ? 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[ext=mp4]/best'
-            : 'bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio'
-        const args = [
-          ...baseArgs,
-          '-f',
-          formatSelector,
-          ...(mediaType === 'video' ? ['--merge-output-format', 'mp4'] : []),
-          '--no-playlist',
-          '--no-warnings',
-          '-o',
-          path.join(mediaDir, `${videoId}.%(ext)s`),
-        ]
-        if (payload.proxy) args.push('--proxy', String(payload.proxy).trim())
-
         // Resolve cookies file: explicit setting first, then uploaded data/youtube-cookies.txt & standard drop-in paths
         const homeDir = process.env.HOME || ''
         const candidateCookies = [
@@ -839,14 +823,27 @@ export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerContr
         ].filter(Boolean)
         const resolvedCookiesFile = candidateCookies.find((p) => fs.existsSync(p) && fs.statSync(p).isFile())
 
-        if (resolvedCookiesFile) {
-          args.push('--cookies', resolvedCookiesFile)
-        } else if (payload.cookies && payload.cookies !== 'none' && payload.cookies !== 'auto') {
-          args.push('--cookies-from-browser', String(payload.cookies).trim())
-        }
         const nodeBin = resolveBinary('node')
-        if (nodeBin) args.push('--js-runtimes', `node:${nodeBin}`)
-        args.push(`https://www.youtube.com/watch?v=${ytId}`)
+        const bunBin = resolveBinary('bun')
+        const denoBin = resolveBinary('deno')
+        const jsRuntime = nodeBin
+          ? `node:${nodeBin}`
+          : bunBin
+            ? `bun:${bunBin}`
+            : denoBin
+              ? `deno:${denoBin}`
+              : null
+
+        const args = buildYtDlpMediaArgs({
+          mediaType,
+          outputTemplate: path.join(mediaDir, `${videoId}.%(ext)s`),
+          youtubeId: ytId,
+          viaUvx: !ytdlpBin,
+          proxy: payload.proxy ? String(payload.proxy) : undefined,
+          cookiesFile: resolvedCookiesFile,
+          cookiesBrowser: payload.cookies ? String(payload.cookies) : undefined,
+          jsRuntime,
+        })
 
         const res = await runSubprocess({
           bin: ytdlpBin || uvxBin!,

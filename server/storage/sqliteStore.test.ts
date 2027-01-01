@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { VideoDataset, VideoMeta } from '../../src/types'
 import { createEchoLabApp } from '../index'
+import { buildYtDlpMediaArgs } from '../utils/localMedia'
 import { SqliteStore } from './sqliteStore'
 
 const tmpDirs: string[] = []
@@ -213,6 +214,34 @@ describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () =>
       importedBundle.profiles['ollama@1::qwen3.5:9b::bilingual::120s'].sliceIdioms['slice-01'][0].term
     ).toBe('run into')
     dst.close()
+  })
+
+  test('buildYtDlpMediaArgs enables EJS challenge solver and prefers English original audio & H.264 MP4', () => {
+    const audioArgs = buildYtDlpMediaArgs({
+      mediaType: 'audio',
+      outputTemplate: '/tmp/owfR2IAV-dk.%(ext)s',
+      youtubeId: 'owfR2IAV-dk',
+      viaUvx: true,
+      cookiesFile: '/tmp/youtube-cookies.txt',
+      jsRuntime: 'node:/opt/homebrew/bin/node',
+    })
+    expect(audioArgs[0]).toBe('yt-dlp')
+    const fIdx = audioArgs.indexOf('-f')
+    expect(audioArgs[fIdx + 1]).toContain('bestaudio[language^=en][ext=m4a]')
+    expect(audioArgs).toContain('--remote-components')
+    expect(audioArgs[audioArgs.indexOf('--remote-components') + 1]).toBe('ejs:github')
+    expect(audioArgs).toContain('--js-runtimes')
+
+    const videoArgs = buildYtDlpMediaArgs({
+      mediaType: 'video',
+      outputTemplate: '/tmp/owfR2IAV-dk.%(ext)s',
+      youtubeId: 'owfR2IAV-dk',
+      jsRuntime: 'bun:/Users/martin/.bun/bin/bun',
+    })
+    const vfIdx = videoArgs.indexOf('-f')
+    expect(videoArgs[vfIdx + 1]).toContain('bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[language^=en][ext=m4a]')
+    expect(videoArgs).toContain('--merge-output-format')
+    expect(videoArgs).toContain('ejs:github')
   })
 
   test('syncFromPublicDataDir migrates built-in MIT demo-welcome.json + demo-welcome.ai.json', () => {

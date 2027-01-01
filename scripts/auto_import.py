@@ -522,7 +522,7 @@ def _invoke_ytdlp_once(
         "--output", os.path.join(tmpdir, "%(id)s.%(ext)s"),
     ]
     if js_rt:
-        cmd.extend(["--js-runtimes", js_rt])
+        cmd.extend(["--js-runtimes", js_rt, "--remote-components", "ejs:github"])
     if proxy:
         cmd.extend(["--proxy", proxy])
     if auth_mode == "cookies_file" and auth_value:
