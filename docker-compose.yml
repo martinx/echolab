@@ -1,0 +1,24 @@
+services:
+  echolab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: echolab
+    ports:
+      - "${ECHOLAB_PORT:-5175}:5175"
+    environment:
+      - ECHOLAB_HOST=0.0.0.0
+      - ECHOLAB_PORT=5175
+      - ECHOLAB_DB_PATH=/app/data/echolab.db
+      # Points health-check to Ollama running on the host machine (macOS/Windows/Linux)
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - echolab_data:/app/data
+      - echolab_cache:/app/.cache
+    restart: unless-stopped
+
+volumes:
+  echolab_data:
+  echolab_cache:

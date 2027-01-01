@@ -41,6 +41,18 @@ export interface Slice {
   segmentIds: string[]
 }
 
+export interface AiBundleSummary {
+  profileKey: string
+  provider: string
+  model: string
+  languageMode: 'bilingual' | 'english'
+  sliceSeconds: number
+  slicesMined: number
+  termsAnalyzed: number
+  sentencesAnalyzed: number
+  updatedAt: number
+}
+
 export interface VideoMeta {
   id: string
   youtubeId: string
@@ -54,6 +66,7 @@ export interface VideoMeta {
   tags: string[]
   recommendedStartSlice?: number
   isCustom?: boolean
+  aiBundles?: AiBundleSummary[]
 }
 
 export interface VideoDataset {
@@ -122,6 +135,8 @@ export interface AppSettings {
   aiModel: string
   aiApiKey: string
   aiAutoMineSlice: boolean
+  aiAutoPreload: boolean
+  aiPreloadWindowSlices: number
   aiLanguageMode: 'bilingual' | 'english'
   ttsEngine: 'edge-neural' | 'openai-compat' | 'browser'
   ttsVoice: string
@@ -169,6 +184,27 @@ export interface AiSentenceAnalysis {
   keyChunks: Array<{ chunk: string; meaning: string }>
   generatedAt: number
   model: string
+}
+
+export interface AiProfilePayload {
+  summary: AiBundleSummary
+  sliceIdioms: Record<string, AiDiscoveredExpression[]>
+  termAnalyses: Record<string, AiTermAnalysis>
+  sentenceAnalyses: Record<string, AiSentenceAnalysis>
+}
+
+export interface VideoAiBundle {
+  videoId: string
+  profiles: Record<string, AiProfilePayload>
+}
+
+export interface EchoLabOfflinePack {
+  format: 'echolab-offline-pack'
+  schemaVersion: 1
+  exportedAt: string
+  meta: VideoMeta
+  dataset: VideoDataset
+  aiProfiles: Record<string, AiProfilePayload>
 }
 
 export interface DictionaryDefinitionItem {

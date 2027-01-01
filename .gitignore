@@ -8,6 +8,16 @@ public/data/*.json
 public/data/.catalog.lock
 !public/data/videos.json
 !public/data/demo-welcome.json
+!public/data/demo-welcome.ai.json
+
+# Local SQLite database (auto-created at runtime, never committed)
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Local exported offline packs
+*.echolab-pack.json
 
 # Local LLM auto-discovered lexicon (grows privately, never conflicts with upstream git pull)
 lexicon/user-discovered.json

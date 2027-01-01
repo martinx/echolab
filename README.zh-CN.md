@@ -62,7 +62,7 @@
 
 > 随时打开右上角 **设置（`,`）→ 备份恢复** 即可查看 **本地环境诊断**，一目了然看到各可选依赖的状态。
 
-### 1. 安装并启动
+### 方式一：拉代码本地直跑（Mac / Apple Silicon 最推荐）
 
 ```bash
 git clone https://github.com/martinx/echolab.git
@@ -71,7 +71,23 @@ bun install
 bun run dev
 ```
 
-使用 Chrome / Edge / Arc / Brave 打开 **`http://localhost:5175`**（支持完整麦克风录音与语音识别）。
+打开 **`http://127.0.0.1:5175`**（推荐 Chrome / Edge / Arc / Brave）。默认使用 Bun 原生内置 **SQLite**（`data/echolab.db`，零外部数据库配置）持久化视频与多模型 AI 解析，并自带预置离线 AI 解析的原创 MIT 演练课程。
+
+### 方式二：Docker 一键运行（内置 Bun + Python + yt-dlp + edge-tts）
+
+```bash
+git clone https://github.com/martinx/echolab.git
+cd echolab
+docker compose up -d
+```
+
+打开 **`http://localhost:5175`**，SQLite 数据卷与 TTS 缓存自动持久化，容器可通过 `http://host.docker.internal:11434/v1` 直连宿主机 Ollama。
+
+### 多模型 AI 隔离与离线学习包分发（`.echolab-pack.json`）
+
+- 所有 AI 解析（隐藏习语、词条精讲、整句拆解）按 **`模型 + 语言模式 + 切分时长`** 分区存在 SQLite 中，换模型或改切分时长不会覆盖旧模型结果，切回模型 1 瞬间恢复。
+- 默认开启 **后台可抢占异步预热**（可在「设置 → AI 模型」关闭回退手工点击），支持暂停、预热全片与重算当前配置；前台手工点击 AI 时后台自动让出 GPU。
+- 点击任意视频的 **「导出离线包」** 可打包为单个 `.echolab-pack.json`，没有 Ollama 甚至离线环境的用户一键导入即可直接查看全部预置 AI 解析。
 
 ### 2. 配置本机 Ollama 模型（零费用、完全本地隐私）
 

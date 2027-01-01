@@ -16,6 +16,8 @@ import {
   Headphones,
   Layers,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Repeat,
@@ -35,7 +37,10 @@ import { RecorderPanel } from './components/RecorderPanel'
 import { SettingsModal } from './components/SettingsModal'
 import { YouTubePlayer, type YouTubePlayerHandle } from './components/YouTubePlayer'
 import type {
+  AiBundleSummary,
   AiDiscoveredExpression,
+  AiSentenceAnalysis,
+  AiTermAnalysis,
   AppSettings,
   CustomWordGroup,
   DictionaryLookupResult,
@@ -43,14 +48,29 @@ import type {
   ExpressionItem,
   ExpressionOccurrence,
   Segment,
+  VideoAiBundle,
   VideoDataset,
   VideoMeta,
   WordbookEntry,
 } from './types'
 import {
+  acquireInteractiveAiSlot,
+  deleteVideoAiProfile,
+  fetchVideoAiBundle,
+  isInteractiveAiBusy,
+  makeAiProfileMeta,
+  makeTermBundleItemKey,
+  resolveSliceIdiomsFromBundle,
+  saveVideoAiItem,
+  subscribeInteractiveAiBusy,
+} from './utils/aiBundleClient'
+import {
+  analyzeTermWithAi,
   getCachedSliceIdioms,
+  hashTextContent,
   mineSliceIdiomsWithAi,
   saveCachedSliceIdioms,
+  saveCachedTermAnalysis,
   warmupLocalAiModel,
 } from './utils/aiClient'
 import {
@@ -204,6 +224,29 @@ export function App() {
   const [aiSliceIdioms, setAiSliceIdioms] = useState<AiDiscoveredExpression[]>([])
   const [miningSliceIdioms, setMiningSliceIdioms] = useState(false)
   const [miningSliceErr, setMiningSliceErr] = useState<string | null>(null)
+  const [videoAiBundle, setVideoAiBundle] = useState<VideoAiBundle | null>(null)
+  const [preloadPaused, setPreloadPaused] = useState(false)
+  const [preloadFullVideo, setPreloadFullVideo] = useState(false)
+  const [preloadForceDemo, setPreloadForceDemo] = useState(false)
+  const [preloadNonce, setPreloadNonce] = useState(0)
+  const [preloadStatus, setPreloadStatus] = useState<{
+    running: boolean
+    yielding: boolean
+    doneSlices: number
+    targetSlices: number
+    currentLabel: string
+  }>({ running: false, yielding: false, doneSlices: 0, targetSlices: 0, currentLabel: '' })
+
+  const currentAiProfile = useMemo(
+    () => makeAiProfileMeta(settings),
+    [
+      settings.aiProvider,
+      settings.aiBaseUrl,
+      settings.aiModel,
+      settings.aiLanguageMode,
+      settings.targetSliceSeconds,
+    ]
+  )
 
   const playerRef = useRef<YouTubePlayerHandle | null>(null)
   const rangeEndCallbackRef = useRef<(() => void) | null>(null)
@@ -348,6 +391,82 @@ export function App() {
     void warmupLocalAiModel(settings)
   }, [settings.aiEnabled, settings.aiProvider, settings.aiBaseUrl, settings.aiModel])
 
+  // Load persisted SQLite AI bundle for active video (contains all models & slice durations isolated)
+  useEffect(() => {
+    if (!activeVideoId) {
+      setVideoAiBundle(null)
+      return
+    }
+    setPreloadFullVideo(false)
+    setPreloadForceDemo(false)
+    const isCustom = customVideos.some((v) => v.id === activeVideoId)
+    if (isCustom) {
+      setVideoAiBundle(null)
+      return
+    }
+    const ctrl = new AbortController()
+    fetchVideoAiBundle(activeVideoId, ctrl.signal).then((bundle) => {
+      if (!ctrl.signal.aborted) setVideoAiBundle(bundle)
+    })
+    return () => ctrl.abort()
+  }, [activeVideoId, reloadNonce])
+
+  const applyAiItemToBundleState = useCallback(
+    (
+      videoId: string,
+      profileKey: string,
+      itemType: 'slice_idioms' | 'term' | 'sentence',
+      itemKey: string,
+      payload: AiDiscoveredExpression[] | AiTermAnalysis | AiSentenceAnalysis,
+      summary?: AiBundleSummary | null
+    ) => {
+      setVideoAiBundle((prev) => {
+        const base: VideoAiBundle =
+          prev && prev.videoId === videoId ? prev : { videoId, profiles: {} }
+        const existingProf = base.profiles[profileKey]
+        const fallbackSummary: AiBundleSummary = existingProf?.summary ?? {
+          profileKey,
+          provider: currentAiProfile.provider,
+          model: currentAiProfile.model,
+          languageMode: currentAiProfile.languageMode,
+          sliceSeconds: currentAiProfile.sliceSeconds,
+          slicesMined: 0,
+          termsAnalyzed: 0,
+          sentencesAnalyzed: 0,
+          updatedAt: Date.now(),
+        }
+        const nextProf = {
+          summary: summary ?? fallbackSummary,
+          sliceIdioms: { ...(existingProf?.sliceIdioms ?? {}) },
+          termAnalyses: { ...(existingProf?.termAnalyses ?? {}) },
+          sentenceAnalyses: { ...(existingProf?.sentenceAnalyses ?? {}) },
+        }
+        if (itemType === 'slice_idioms') {
+          nextProf.sliceIdioms[itemKey] = payload as AiDiscoveredExpression[]
+        } else if (itemType === 'term') {
+          nextProf.termAnalyses[itemKey] = payload as AiTermAnalysis
+        } else {
+          nextProf.sentenceAnalyses[itemKey] = payload as AiSentenceAnalysis
+        }
+        return {
+          videoId,
+          profiles: { ...base.profiles, [profileKey]: nextProf },
+        }
+      })
+
+      if (summary) {
+        setBuiltinVideos((prev) =>
+          prev.map((v) => {
+            if (v.id !== videoId) return v
+            const others = (v.aiBundles || []).filter((b) => b.profileKey !== summary.profileKey)
+            return { ...v, aiBundles: [summary, ...others] }
+          })
+        )
+      }
+    },
+    [currentAiProfile]
+  )
+
   const segMap = useMemo(() => {
     const m = new Map<string, Segment>()
     dataset?.segments.forEach((s) => m.set(s.id, s))
@@ -465,7 +584,7 @@ export function App() {
       .join(' ')
   }, [activeSegment, sliceSegments])
 
-  // Load cached AI-mined expressions whenever active slice or AI model changes (P1-06, P1-07)
+  // Load AI-mined slice idioms from SQLite multi-model bundle (with offline fallback) or localStorage
   useEffect(() => {
     sliceMineGuardRef.current.invalidate()
     sliceMineAbortRef.current?.abort()
@@ -476,6 +595,17 @@ export function App() {
       setAiSliceIdioms([])
       return
     }
+    const allowOfflineFallback = !settings.aiEnabled || dataset.id === 'demo-welcome'
+    const fromBundle = resolveSliceIdiomsFromBundle(
+      videoAiBundle,
+      currentAiProfile.profileKey,
+      activeSlice.id,
+      allowOfflineFallback
+    )
+    if (fromBundle) {
+      setAiSliceIdioms(fromBundle.value)
+      return
+    }
     const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
     const cached = getCachedSliceIdioms(dataset.id, activeSlice.id, settings, slicePlainText)
     if (cached) {
@@ -484,7 +614,9 @@ export function App() {
     }
     setAiSliceIdioms([])
 
+    // When background preloader is enabled, it already handles slice mining cleanly without double-calling Ollama
     if (
+      settings.aiAutoPreload ||
       !settings.aiEnabled ||
       !settings.aiAutoMineSlice ||
       sliceExpressions.length >= 2 ||
@@ -499,6 +631,7 @@ export function App() {
     const targetVideoId = dataset.id
     const targetSliceId = activeSlice.id
     const targetSettings = settings
+    const targetProfile = currentAiProfile
 
     setMiningSliceIdioms(true)
     mineSliceIdiomsWithAi({
@@ -507,8 +640,24 @@ export function App() {
       existingTerms: sliceExpressions.map((e) => e.term),
       signal: controller.signal,
     })
-      .then((items) => {
+      .then(async (items) => {
         saveCachedSliceIdioms(targetVideoId, targetSliceId, items, targetSettings, slicePlainText)
+        const summary = await saveVideoAiItem({
+          videoId: targetVideoId,
+          profile: targetProfile,
+          itemType: 'slice_idioms',
+          itemKey: targetSliceId,
+          contentHash: hashTextContent(slicePlainText),
+          payload: items,
+        })
+        applyAiItemToBundleState(
+          targetVideoId,
+          targetProfile.profileKey,
+          'slice_idioms',
+          targetSliceId,
+          items,
+          summary
+        )
         if (!controller.signal.aborted && sliceMineGuardRef.current.isCurrent(token)) {
           setAiSliceIdioms(items)
         }
@@ -536,14 +685,353 @@ export function App() {
   }, [
     dataset?.id,
     activeSlice?.id,
+    videoAiBundle,
+    currentAiProfile.profileKey,
     settings.aiEnabled,
+    settings.aiAutoPreload,
     settings.aiAutoMineSlice,
     settings.aiProvider,
     settings.aiBaseUrl,
     settings.aiModel,
     sliceExpressions.length,
     sliceSegments.length,
+    applyAiItemToBundleState,
   ])
+
+  // Preemptible single-concurrency background AI preloader (writes incrementally to SQLite per profile)
+  const bundleRef = useRef<VideoAiBundle | null>(null)
+  bundleRef.current = videoAiBundle
+
+  useEffect(() => {
+    const isCustom = dataset ? customVideos.some((v) => v.id === dataset.id) : true
+    const skipDemo = dataset?.id === 'demo-welcome' && !preloadForceDemo
+    if (
+      !dataset ||
+      isCustom ||
+      skipDemo ||
+      !settings.aiEnabled ||
+      !settings.aiAutoPreload ||
+      preloadPaused ||
+      effectiveSlices.length === 0
+    ) {
+      setPreloadStatus((prev) =>
+        prev.running || prev.yielding
+          ? { ...prev, running: false, yielding: false, currentLabel: '' }
+          : prev
+      )
+      return
+    }
+
+    const activeIdx = Math.max(
+      0,
+      effectiveSlices.findIndex((s) => s.id === activeSlice?.id)
+    )
+    const windowSize =
+      preloadFullVideo || settings.aiPreloadWindowSlices <= 0
+        ? effectiveSlices.length
+        : Math.min(effectiveSlices.length, settings.aiPreloadWindowSlices)
+
+    // Order slices starting from current active slice, wrapping around only if full-video mode
+    const targetSlices = preloadFullVideo
+      ? [...effectiveSlices.slice(activeIdx), ...effectiveSlices.slice(0, activeIdx)]
+      : effectiveSlices.slice(activeIdx, activeIdx + windowSize)
+
+    const targetVideoId = dataset.id
+    const targetTitle = dataset.title
+    const targetSettings = settings
+    const targetProfile = currentAiProfile
+
+    let cancelled = false
+    let stepAbort: AbortController | null = null
+
+    const waitWhileInteractiveBusy = async () => {
+      while (!cancelled && isInteractiveAiBusy()) {
+        setPreloadStatus((prev) => ({ ...prev, yielding: true, currentLabel: '前台优先 · 暂停让出 GPU' }))
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 600)
+          const unsub = subscribeInteractiveAiBusy((busy) => {
+            if (!busy) {
+              window.clearTimeout(timer)
+              unsub()
+              window.setTimeout(resolve, 1200)
+            }
+          })
+        })
+      }
+      if (!cancelled) {
+        setPreloadStatus((prev) => (prev.yielding ? { ...prev, yielding: false } : prev))
+      }
+    }
+
+    const unsubInteractive = subscribeInteractiveAiBusy((busy) => {
+      if (busy && stepAbort) {
+        stepAbort.abort()
+      }
+    })
+
+    const runQueue = async () => {
+      // Short settle delay when user rapidly switches slices/models
+      await new Promise((r) => window.setTimeout(r, 900))
+      if (cancelled) return
+
+      let doneCount = 0
+      const total = targetSlices.length
+
+      for (const sl of targetSlices) {
+        if (cancelled) return
+        const segs = sl.segmentIds.map((id) => segMap.get(id)).filter(Boolean) as Segment[]
+        if (segs.length === 0) {
+          doneCount += 1
+          continue
+        }
+
+        const slicePlainText = segs.map((s) => s.text).join(' ')
+        const staticExprs: ExpressionItem[] = []
+        const seenExpr = new Set<string>()
+        for (const s of segs) {
+          for (const t of s.expressions) {
+            const k = t.toLowerCase()
+            if (!seenExpr.has(k)) {
+              seenExpr.add(k)
+              const ex = exprMap.get(k)
+              if (ex) staticExprs.push(ex)
+            }
+          }
+        }
+
+        // Step A: Mine hidden slice idioms if not yet saved for this profile
+        const existingProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+        let minedItems: AiDiscoveredExpression[] = existingProf?.sliceIdioms?.[sl.id] ?? []
+
+        if (!existingProf || !(sl.id in existingProf.sliceIdioms)) {
+          await waitWhileInteractiveBusy()
+          if (cancelled) return
+          setPreloadStatus({
+            running: true,
+            yielding: false,
+            doneSlices: doneCount,
+            targetSlices: total,
+            currentLabel: `切分 ${sl.startTs} 隐藏习语`,
+          })
+          stepAbort = new AbortController()
+          try {
+            minedItems = await mineSliceIdiomsWithAi({
+              settings: targetSettings,
+              sliceText: slicePlainText,
+              existingTerms: staticExprs.map((e) => e.term),
+              signal: stepAbort.signal,
+            })
+            if (cancelled) return
+            saveCachedSliceIdioms(targetVideoId, sl.id, minedItems, targetSettings, slicePlainText)
+            const summary = await saveVideoAiItem({
+              videoId: targetVideoId,
+              profile: targetProfile,
+              itemType: 'slice_idioms',
+              itemKey: sl.id,
+              contentHash: hashTextContent(slicePlainText),
+              payload: minedItems,
+            })
+            applyAiItemToBundleState(
+              targetVideoId,
+              targetProfile.profileKey,
+              'slice_idioms',
+              sl.id,
+              minedItems,
+              summary
+            )
+            if (minedItems.length > 0) {
+              void upsertDiscoveredExpressions({
+                entries: minedItems,
+                sourceText: slicePlainText,
+                videoId: targetVideoId,
+                model: targetSettings.aiModel,
+              })
+            }
+          } catch {
+            if (cancelled) return
+            if (isInteractiveAiBusy()) {
+              // Interrupted by user click -> pause & retry after user finishes
+              await waitWhileInteractiveBusy()
+            } else {
+              // Ollama unreachable -> stop background loop cleanly instead of spinning
+              setPreloadStatus({
+                running: false,
+                yielding: false,
+                doneSlices: doneCount,
+                targetSlices: total,
+                currentLabel: '',
+              })
+              return
+            }
+          } finally {
+            stepAbort = null
+          }
+        }
+
+        // Step B: Deep-dive top 3 expressions/mined idioms in this slice for instant 0ms AI tab opens
+        const candidates: Array<{ term: string; seg: Segment }> = []
+        const seenCand = new Set<string>()
+        for (const ex of staticExprs) {
+          const k = ex.term.toLowerCase()
+          if (seenCand.has(k)) continue
+          const hostSeg = segs.find((s) => s.text.toLowerCase().includes(k)) ?? segs[0]
+          seenCand.add(k)
+          candidates.push({ term: ex.term, seg: hostSeg })
+          if (candidates.length >= 3) break
+        }
+        if (candidates.length < 3) {
+          for (const aiEx of minedItems) {
+            const k = aiEx.term.toLowerCase()
+            if (seenCand.has(k)) continue
+            const hostSeg = segs.find((s) => s.text.toLowerCase().includes(k)) ?? segs[0]
+            seenCand.add(k)
+            candidates.push({ term: aiEx.term, seg: hostSeg })
+            if (candidates.length >= 3) break
+          }
+        }
+
+        for (const cand of candidates) {
+          if (cancelled) return
+          const itemKey = makeTermBundleItemKey(cand.seg.id, cand.term)
+          const latestProf = bundleRef.current?.profiles?.[targetProfile.profileKey]
+          if (latestProf?.termAnalyses?.[itemKey]) continue
+
+          await waitWhileInteractiveBusy()
+          if (cancelled) return
+          setPreloadStatus({
+            running: true,
+            yielding: false,
+            doneSlices: doneCount,
+            targetSlices: total,
+            currentLabel: `精讲「${cand.term}」`,
+          })
+          stepAbort = new AbortController()
+          try {
+            const res = await analyzeTermWithAi({
+              settings: targetSettings,
+              videoTitle: targetTitle,
+              term: cand.term,
+              sentence: cand.seg.text,
+              surroundingContext: slicePlainText.slice(0, 600),
+              signal: stepAbort.signal,
+            })
+            if (cancelled) return
+            saveCachedTermAnalysis(
+              targetVideoId,
+              cand.seg.id,
+              cand.term,
+              res,
+              targetSettings,
+              cand.seg.text
+            )
+            const summary = await saveVideoAiItem({
+              videoId: targetVideoId,
+              profile: targetProfile,
+              itemType: 'term',
+              itemKey,
+              contentHash: hashTextContent(cand.seg.text),
+              payload: res,
+            })
+            applyAiItemToBundleState(
+              targetVideoId,
+              targetProfile.profileKey,
+              'term',
+              itemKey,
+              res,
+              summary
+            )
+          } catch {
+            if (cancelled) return
+            if (isInteractiveAiBusy()) {
+              await waitWhileInteractiveBusy()
+            } else {
+              setPreloadStatus({
+                running: false,
+                yielding: false,
+                doneSlices: doneCount,
+                targetSlices: total,
+                currentLabel: '',
+              })
+              return
+            }
+          } finally {
+            stepAbort = null
+          }
+        }
+
+        doneCount += 1
+        setPreloadStatus({
+          running: doneCount < total,
+          yielding: false,
+          doneSlices: doneCount,
+          targetSlices: total,
+          currentLabel: doneCount < total ? `切分 ${doneCount}/${total}` : '',
+        })
+      }
+
+      if (!cancelled) {
+        setPreloadStatus({
+          running: false,
+          yielding: false,
+          doneSlices: total,
+          targetSlices: total,
+          currentLabel: '',
+        })
+      }
+    }
+
+    void runQueue()
+
+    return () => {
+      cancelled = true
+      stepAbort?.abort()
+      unsubInteractive()
+    }
+  }, [
+    dataset?.id,
+    activeSlice?.id,
+    effectiveSlices,
+    currentAiProfile.profileKey,
+    settings.aiEnabled,
+    settings.aiAutoPreload,
+    settings.aiPreloadWindowSlices,
+    preloadPaused,
+    preloadFullVideo,
+    preloadForceDemo,
+    preloadNonce,
+    customVideos,
+    segMap,
+    exprMap,
+    applyAiItemToBundleState,
+  ])
+
+  async function handleRegenerateCurrentProfile() {
+    if (!dataset) return
+    if (!settings.aiEnabled) {
+      setSettingsOpen(true)
+      return
+    }
+    const vid = dataset.id
+    const profKey = currentAiProfile.profileKey
+    const res = await deleteVideoAiProfile(vid, profKey)
+    if (res.ok) {
+      setVideoAiBundle((prev) => {
+        if (!prev || prev.videoId !== vid) return prev
+        const nextProfiles = { ...prev.profiles }
+        delete nextProfiles[profKey]
+        return { videoId: vid, profiles: nextProfiles }
+      })
+      if (res.summaries) {
+        setBuiltinVideos((prev) =>
+          prev.map((v) => (v.id === vid ? { ...v, aiBundles: res.summaries } : v))
+        )
+      }
+    }
+    setPreloadPaused(false)
+    if (vid === 'demo-welcome') setPreloadForceDemo(true)
+    setPreloadNonce((n) => n + 1)
+    showToast(`已清空当前配置（${currentAiProfile.model}），正在后台重新生成（其他模型结果已保留）`)
+  }
 
   async function handleMineSliceIdioms() {
     if (!dataset || !activeSlice || !sliceSegments.length) return
@@ -558,7 +1046,9 @@ export function App() {
     const targetVideoId = dataset.id
     const targetSliceId = activeSlice.id
     const targetSettings = settings
+    const targetProfile = currentAiProfile
     const slicePlainText = sliceSegments.map((s) => s.text).join(' ')
+    const releaseGpu = acquireInteractiveAiSlot()
 
     setMiningSliceIdioms(true)
     setMiningSliceErr(null)
@@ -570,6 +1060,22 @@ export function App() {
         signal: controller.signal,
       })
       saveCachedSliceIdioms(targetVideoId, targetSliceId, items, targetSettings, slicePlainText)
+      const summary = await saveVideoAiItem({
+        videoId: targetVideoId,
+        profile: targetProfile,
+        itemType: 'slice_idioms',
+        itemKey: targetSliceId,
+        contentHash: hashTextContent(slicePlainText),
+        payload: items,
+      })
+      applyAiItemToBundleState(
+        targetVideoId,
+        targetProfile.profileKey,
+        'slice_idioms',
+        targetSliceId,
+        items,
+        summary
+      )
       if (!controller.signal.aborted && sliceMineGuardRef.current.isCurrent(token)) {
         setAiSliceIdioms(items)
       }
@@ -588,6 +1094,7 @@ export function App() {
       if (controller.signal.aborted || !sliceMineGuardRef.current.isCurrent(token)) return
       setMiningSliceErr(e instanceof Error ? e.message : String(e))
     } finally {
+      releaseGpu()
       if (sliceMineGuardRef.current.isCurrent(token)) {
         setMiningSliceIdioms(false)
       }
@@ -1784,6 +2291,92 @@ export function App() {
               )}
             </div>
 
+            {/* SQLite Multi-Model AI Offline Pack & Background Preloader Status Bar */}
+            {!customVideos.some((v) => v.id === dataset.id) && (
+              <div className="ai-preload-bar">
+                <div className="ai-preload-info">
+                  <Bot size={13} className="brand-icon" />
+                  <span>
+                    AI 本地包：<strong>{currentAiProfile.model}</strong> ·{' '}
+                    {formatSliceDurationLabel(currentAiProfile.sliceSeconds)}
+                  </span>
+                  {(() => {
+                    const curProf = videoAiBundle?.profiles?.[currentAiProfile.profileKey]
+                    const totalProfiles = Object.keys(videoAiBundle?.profiles || {}).length
+                    return (
+                      <>
+                        <span className="tag-mini ai-bundle-pill">
+                          已存 {curProf?.summary.slicesMined ?? 0} 切分 /{' '}
+                          {curProf?.summary.termsAnalyzed ?? 0} 词精讲
+                        </span>
+                        {totalProfiles > 1 && (
+                          <span
+                            className="tag-mini cat-tech"
+                            title="该视频在本地 SQLite 中保存了多套模型的独立 AI 离线解析，切换模型互不覆盖"
+                          >
+                            共 {totalProfiles} 套模型包
+                          </span>
+                        )}
+                      </>
+                    )
+                  })()}
+                  {preloadStatus.running && (
+                    <span className="muted-sm" style={{ margin: 0 }}>
+                      <Loader2 size={11} className="spin inline-icon" />{' '}
+                      {preloadStatus.yielding
+                        ? preloadStatus.currentLabel
+                        : `后台预热 ${preloadStatus.doneSlices}/${preloadStatus.targetSlices} · ${preloadStatus.currentLabel}`}
+                    </span>
+                  )}
+                </div>
+                <div className="ai-preload-actions">
+                  {settings.aiEnabled && settings.aiAutoPreload && (
+                    <button
+                      type="button"
+                      className="tiny-action-btn"
+                      onClick={() => setPreloadPaused((p) => !p)}
+                      title={preloadPaused ? '继续后台异步预热 AI 解析' : '暂停后台预热'}
+                    >
+                      {preloadPaused ? <Play size={11} /> : <Pause size={11} />}
+                      {preloadPaused ? '继续预热' : '暂停预热'}
+                    </button>
+                  )}
+                  {settings.aiEnabled && !preloadFullVideo && effectiveSlices.length > 5 && (
+                    <button
+                      type="button"
+                      className="tiny-action-btn"
+                      onClick={() => {
+                        setPreloadPaused(false)
+                        setPreloadFullVideo(true)
+                        if (dataset.id === 'demo-welcome') setPreloadForceDemo(true)
+                      }}
+                      title="后台排队预热该视频的全部切片，完成后可一键导出离线包"
+                    >
+                      预热全片 ({effectiveSlices.length}段)
+                    </button>
+                  )}
+                  {settings.aiEnabled && (
+                    <button
+                      type="button"
+                      className="tiny-action-btn"
+                      onClick={() => void handleRegenerateCurrentProfile()}
+                      title="仅重新生成当前模型 + 当前切分时长的 AI 解析（其他模型已生成的解析不受影响）"
+                    >
+                      <RefreshCw size={11} /> 重新生成
+                    </button>
+                  )}
+                  <a
+                    className="tiny-action-btn"
+                    href={`/api/videos/${encodeURIComponent(dataset.id)}/export-pack`}
+                    download={`${dataset.id}.echolab-pack.json`}
+                    title="导出包含字幕和所有已生成 AI 解析的离线学习包，无 AI / 离线用户可直接导入使用"
+                  >
+                    <Download size={11} /> 导出离线包
+                  </a>
+                </div>
+              </div>
+            )}
+
             <div className="slice-expr-bar">
               <span className="bar-label">
                 <Filter size={13} /> 本段习语预热：
@@ -1969,6 +2562,7 @@ export function App() {
               settings={settings}
               videoId={dataset.id}
               videoTitle={dataset.title}
+              videoAiBundle={videoAiBundle}
               activeSegment={activeSegment}
               surroundingContext={surroundingContext}
               categoryMeta={CATEGORY_META}
@@ -2000,6 +2594,9 @@ export function App() {
                   return prev
                 })
               }}
+              onAiItemPersisted={(profileKey, itemType, itemKey, payload, summary) =>
+                applyAiItemToBundleState(dataset.id, profileKey, itemType, itemKey, payload, summary)
+              }
               onChangeNote={setNoteInput}
               onChangeSaveGroup={setSaveGroup}
               onAddGroup={(label) => handleAddWordGroup(label)}

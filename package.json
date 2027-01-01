@@ -26,7 +26,9 @@
   ],
   "type": "module",
   "scripts": {
-    "dev": "vite --port 5175",
+    "dev": "bun scripts/dev.ts",
+    "server": "bun server/index.ts",
+    "start": "bun server/index.ts",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4175",
     "test": "bun test"

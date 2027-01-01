@@ -1,0 +1,325 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { VideoDataset, VideoMeta } from '../../src/types'
+import { createEchoLabApp } from '../index'
+import { SqliteStore } from './sqliteStore'
+
+const tmpDirs: string[] = []
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'echolab-sqlite-test-'))
+  tmpDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop()!
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function makeSampleVideo(id = 'vidTest12345'): { meta: VideoMeta; dataset: VideoDataset } {
+  const meta: VideoMeta = {
+    id,
+    youtubeId: id,
+    title: 'Distributed Caching Trade-offs',
+    speakers: 'Alex, Maya',
+    accent: 'US English',
+    durationTs: '02:00',
+    sliceCount: 1,
+    segmentCount: 2,
+    expressionCount: 1,
+    tags: ['Distributed Systems'],
+    recommendedStartSlice: 0,
+  }
+  const dataset: VideoDataset = {
+    id,
+    youtubeId: id,
+    title: meta.title,
+    speakers: meta.speakers,
+    accent: meta.accent,
+    durationSec: 120,
+    durationTs: '02:00',
+    segmentCount: 2,
+    sliceCount: 1,
+    expressionCount: 1,
+    slices: [
+      {
+        id: 'slice-01',
+        index: 0,
+        chapter: 'Intro',
+        start: 0,
+        end: 120,
+        startTs: '00:00',
+        endTs: '02:00',
+        durationSec: 120,
+        segmentIds: ['seg-1', 'seg-2'],
+      },
+    ],
+    segments: [
+      {
+        id: 'seg-1',
+        chapter: 'Intro',
+        speaker: 'Alex',
+        start: 0,
+        end: 5,
+        ts: '00:00',
+        text: 'Let us look under the hood.',
+        expressions: ['under the hood'],
+      },
+      {
+        id: 'seg-2',
+        chapter: 'Intro',
+        speaker: 'Maya',
+        start: 5,
+        end: 10,
+        ts: '00:05',
+        text: 'Every cache has a trade-off.',
+        expressions: [],
+      },
+    ],
+    expressions: [
+      {
+        term: 'under the hood',
+        category: 'idiom',
+        zh: '底层原理',
+        en: 'internally',
+        count: 1,
+        occurrences: [
+          {
+            segId: 'seg-1',
+            ts: '00:00',
+            start: 0,
+            speaker: 'Alex',
+            chapter: 'Intro',
+            text: 'Let us look under the hood.',
+          },
+        ],
+      },
+    ],
+  }
+  return { meta, dataset }
+}
+
+describe('SqliteStore multi-model AI isolation, offline packs & HTTP API', () => {
+  test('isolates AI profiles across models & slice durations and preserves Model 1 when Model 2 is regenerated', () => {
+    const store = new SqliteStore(':memory:')
+    const { meta, dataset } = makeSampleVideo()
+    store.upsertVideo(meta, dataset)
+
+    const prof1 = {
+      profileKey: 'ollama@1::qwen3.5:9b::bilingual::120s',
+      provider: 'ollama',
+      model: 'qwen3.5:9b',
+      languageMode: 'bilingual' as const,
+      sliceSeconds: 120,
+    }
+    const prof2 = {
+      profileKey: 'ollama@1::gemma3:12b::english::300s',
+      provider: 'ollama',
+      model: 'gemma3:12b',
+      languageMode: 'english' as const,
+      sliceSeconds: 300,
+    }
+
+    store.upsertAiItem({
+      videoId: meta.id,
+      profile: prof1,
+      itemType: 'term',
+      itemKey: 'seg-1::under the hood',
+      payload: {
+        term: 'under the hood',
+        contextMeaningZh: 'Model 1 meaning',
+        coreMetaphorBridge: 'Engine hood',
+        nuanceAndUsage: 'Tech idiom',
+        sentenceIdioms: [],
+        nativeAlternatives: [],
+        generatedAt: 1,
+        model: 'qwen3.5:9b',
+      },
+    })
+    store.upsertAiItem({
+      videoId: meta.id,
+      profile: prof2,
+      itemType: 'term',
+      itemKey: 'seg-1::under the hood',
+      payload: {
+        term: 'under the hood',
+        contextMeaningZh: 'Model 2 meaning',
+        coreMetaphorBridge: 'Internal mechanism',
+        nuanceAndUsage: 'Casual engineering English',
+        sentenceIdioms: [],
+        nativeAlternatives: [],
+        generatedAt: 2,
+        model: 'gemma3:12b',
+      },
+    })
+
+    // Both profiles coexist without overwriting each other
+    const bundleBefore = store.getVideoAiBundle(meta.id)
+    expect(Object.keys(bundleBefore.profiles)).toHaveLength(2)
+    expect(bundleBefore.profiles[prof1.profileKey].termAnalyses['seg-1::under the hood'].contextMeaningZh).toBe(
+      'Model 1 meaning'
+    )
+    expect(bundleBefore.profiles[prof2.profileKey].termAnalyses['seg-1::under the hood'].contextMeaningZh).toBe(
+      'Model 2 meaning'
+    )
+
+    // Deleting / regenerating Model 2 leaves Model 1 completely untouched
+    expect(store.deleteAiProfile(meta.id, prof2.profileKey)).toBe(true)
+    const bundleAfter = store.getVideoAiBundle(meta.id)
+    expect(Object.keys(bundleAfter.profiles)).toEqual([prof1.profileKey])
+    expect(bundleAfter.profiles[prof1.profileKey].termAnalyses['seg-1::under the hood'].contextMeaningZh).toBe(
+      'Model 1 meaning'
+    )
+    store.close()
+  })
+
+  test('exports and imports a self-contained .echolab-pack.json cleanly into a fresh SQLite DB', () => {
+    const src = new SqliteStore(':memory:')
+    const { meta, dataset } = makeSampleVideo('vidExport999')
+    src.upsertVideo(meta, dataset)
+    src.upsertAiItem({
+      videoId: meta.id,
+      profile: {
+        profileKey: 'ollama@1::qwen3.5:9b::bilingual::120s',
+        provider: 'ollama',
+        model: 'qwen3.5:9b',
+        languageMode: 'bilingual',
+        sliceSeconds: 120,
+      },
+      itemType: 'slice_idioms',
+      itemKey: 'slice-01',
+      payload: [{ term: 'run into', category: 'phrasal', zh: '遇到', en: 'encounter' }],
+    })
+
+    const pack = src.exportOfflinePack(meta.id)
+    expect(pack).not.toBeNull()
+    expect(pack?.format).toBe('echolab-offline-pack')
+    src.close()
+
+    // Import into a completely empty fresh database (simulating an offline user with zero AI)
+    const dst = new SqliteStore(':memory:')
+    const importedMeta = dst.importOfflinePack(pack!)
+    expect(importedMeta.id).toBe('vidExport999')
+    expect(importedMeta.aiBundles).toHaveLength(1)
+    expect(importedMeta.aiBundles?.[0].slicesMined).toBe(1)
+
+    const importedBundle = dst.getVideoAiBundle('vidExport999')
+    expect(
+      importedBundle.profiles['ollama@1::qwen3.5:9b::bilingual::120s'].sliceIdioms['slice-01'][0].term
+    ).toBe('run into')
+    dst.close()
+  })
+
+  test('syncFromPublicDataDir migrates built-in MIT demo-welcome.json + demo-welcome.ai.json', () => {
+    const store = new SqliteStore(':memory:')
+    const publicDataDir = path.resolve(process.cwd(), 'public/data')
+    const synced = store.syncFromPublicDataDir(publicDataDir)
+    expect(synced.importedVideos).toBeGreaterThanOrEqual(1)
+    expect(synced.importedProfiles).toBeGreaterThanOrEqual(1)
+
+    const demoBundle = store.getVideoAiBundle('demo-welcome')
+    const keys = Object.keys(demoBundle.profiles)
+    expect(keys.length).toBeGreaterThanOrEqual(1)
+    const firstProf = demoBundle.profiles[keys[0]]
+    expect(firstProf.summary.termsAnalyzed).toBeGreaterThanOrEqual(4)
+    store.close()
+  })
+
+  test('HTTP server routes enforce delete guards (400/404), AI item persistence, and pack export', async () => {
+    const tmp = makeTempDir()
+    const store = new SqliteStore(path.join(tmp, 'test.db'))
+    const { meta, dataset } = makeSampleVideo('vidHttpTest1')
+    store.upsertVideo(meta, dataset)
+    const app = createEchoLabApp({
+      rootDir: tmp,
+      store,
+      dbPathLabel: 'test.db',
+      enableTtsDaemon: false,
+      serveStaticDist: false,
+    })
+
+    try {
+      // 1. Health reports sqlite storage engine
+      const healthRes = await app.handleRequest(new Request('http://127.0.0.1/api/health'))
+      expect(healthRes.status).toBe(200)
+      const health = (await healthRes.json()) as { storage?: { engine?: string; videoCount?: number } }
+      expect(health.storage?.engine).toBe('sqlite')
+      expect(health.storage?.videoCount).toBe(1)
+
+      // 2. Delete guards reject traversal (400), demo-welcome (400), unknown id (404)
+      const rTrav = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: '../evil' }),
+        })
+      )
+      expect(rTrav.status).toBe(400)
+
+      const rDemo = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: 'demo-welcome' }),
+        })
+      )
+      expect(rDemo.status).toBe(400)
+
+      const rMissing = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: 'doesNotExist99' }),
+        })
+      )
+      expect(rMissing.status).toBe(404)
+
+      // 3. Persist AI item via HTTP and verify export-pack contains it
+      const upsertRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/ai-item', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            profile: {
+              profileKey: 'ollama@1::qwen3.5:9b::bilingual::120s',
+              provider: 'ollama',
+              model: 'qwen3.5:9b',
+              languageMode: 'bilingual',
+              sliceSeconds: 120,
+            },
+            itemType: 'slice_idioms',
+            itemKey: 'slice-01',
+            payload: [{ term: 'under the hood', category: 'idiom', zh: '底层', en: 'internally' }],
+          }),
+        })
+      )
+      expect(upsertRes.status).toBe(200)
+
+      const packRes = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/vidHttpTest1/export-pack')
+      )
+      expect(packRes.status).toBe(200)
+      const exported = (await packRes.json()) as { format?: string; aiProfiles?: Record<string, unknown> }
+      expect(exported.format).toBe('echolab-offline-pack')
+      expect(Object.keys(exported.aiProfiles || {})).toEqual(['ollama@1::qwen3.5:9b::bilingual::120s'])
+
+      // 4. Delete video cascades cleanly
+      const delOk = await app.handleRequest(
+        new Request('http://127.0.0.1/api/videos/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: 'vidHttpTest1' }),
+        })
+      )
+      expect(delOk.status).toBe(200)
+      expect(store.listVideos()).toHaveLength(0)
+    } finally {
+      app.shutdown()
+    }
+  })
+})

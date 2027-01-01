@@ -1,0 +1,1429 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type {
+  AiDiscoveredExpression,
+  AiSentenceAnalysis,
+  AiTermAnalysis,
+  EchoLabOfflinePack,
+  VideoDataset,
+  VideoMeta,
+} from '../src/types'
+import { validateLexiconCandidate } from '../src/utils/lexiconValidator'
+import type { AiItemType, StorageRepository } from './storage/repository'
+import { SqliteStore } from './storage/sqliteStore'
+
+const MAX_BODY_BYTES = 256 * 1024 // 256 KB default API body cap
+const MAX_PACK_BODY_BYTES = 25 * 1024 * 1024 // 25 MB cap for importing offline course packs
+const MAX_SUBPROCESS_OUTPUT_BYTES = 4 * 1024 * 1024
+
+class HttpError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders },
+  })
+}
+
+async function readJsonBody(
+  req: Request,
+  maxBytes = MAX_BODY_BYTES
+): Promise<Record<string, unknown>> {
+  const cl = Number(req.headers.get('content-length') || '0')
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new HttpError(413, `Request body exceeds ${Math.round(maxBytes / 1024)} KB limit`)
+  }
+  const buf = await req.arrayBuffer()
+  if (buf.byteLength > maxBytes) {
+    throw new HttpError(413, `Request body exceeds ${Math.round(maxBytes / 1024)} KB limit`)
+  }
+  if (buf.byteLength === 0) return {}
+  try {
+    const text = new TextDecoder().decode(buf)
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new HttpError(400, 'Request body must be a JSON object')
+    }
+    return parsed as Record<string, unknown>
+  } catch (err) {
+    if (err instanceof HttpError) throw err
+    throw new HttpError(400, 'Invalid JSON request body')
+  }
+}
+
+function normalizeBaseUrl(raw?: string): string {
+  const base = (raw || 'http://127.0.0.1:11434/v1').trim().replace(/\/+$/, '')
+  return base || 'http://127.0.0.1:11434/v1'
+}
+
+function buildCrossPlatformPath(): string {
+  const home = process.env.HOME || process.env.USERPROFILE || ''
+  const extra =
+    process.platform === 'win32'
+      ? [path.join(home, '.local', 'bin')]
+      : [path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  return [...extra.filter(Boolean), process.env.PATH || ''].join(path.delimiter)
+}
+
+function resolveBinary(name: string): string | null {
+  const home = process.env.HOME || process.env.USERPROFILE || ''
+  const ext = process.platform === 'win32' ? '.exe' : ''
+  const candidates = [
+    path.join(home, '.local', 'bin', `${name}${ext}`),
+    ...(process.platform === 'win32'
+      ? []
+      : [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, `/usr/bin/${name}`]),
+  ]
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c
+  }
+  const checker = process.platform === 'win32' ? 'where' : 'which'
+  const probe = spawnSync(checker, [name], {
+    env: { ...process.env, PATH: buildCrossPlatformPath() },
+    encoding: 'utf-8',
+    timeout: 2000,
+  })
+  if (probe.status === 0 && probe.stdout) {
+    const first = probe.stdout.trim().split(/\r?\n/)[0]?.trim()
+    if (first) return first
+  }
+  return null
+}
+
+function atomicWriteJsonFile(targetPath: string, data: unknown) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8')
+    fs.renameSync(tmpPath, targetPath)
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      // ignore
+    }
+    throw err
+  }
+}
+
+function runSubprocess(params: {
+  bin: string
+  args: string[]
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  timeoutMs: number
+}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(params.bin, params.args, {
+      cwd: params.cwd,
+      env: params.env || { ...process.env, PATH: buildCrossPlatformPath() },
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let settled = false
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        child.kill('SIGTERM')
+        setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // ignore
+          }
+        }, 1500)
+      } catch {
+        // ignore
+      }
+    }, params.timeoutMs)
+
+    child.stdout.on('data', (d: Buffer) => {
+      if (stdout.length < MAX_SUBPROCESS_OUTPUT_BYTES) stdout += d.toString('utf-8')
+    })
+    child.stderr.on('data', (d: Buffer) => {
+      if (stderr.length < MAX_SUBPROCESS_OUTPUT_BYTES) stderr += d.toString('utf-8')
+    })
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(err)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr, timedOut })
+    })
+  })
+}
+
+interface StoredUserLexiconEntry {
+  term: string
+  category: string
+  zh: string
+  en: string
+  addedAt?: string
+  model?: string
+  sourceVideoId?: string
+  seenCount?: number
+}
+
+function readLexiconState(rootDir: string) {
+  const packsDir = path.resolve(rootDir, 'lexicon/packs')
+  const userPath = path.resolve(rootDir, 'lexicon/user-discovered.json')
+  const packs: Array<{ id: string; name: string; count: number }> = []
+  const builtinTerms = new Set<string>()
+
+  if (fs.existsSync(packsDir)) {
+    for (const file of fs.readdirSync(packsDir).sort()) {
+      if (!file.endsWith('.json')) continue
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(packsDir, file), 'utf-8')) as {
+          id?: string
+          name?: string
+          entries?: Array<{ term?: string }>
+        }
+        const entries = Array.isArray(parsed.entries) ? parsed.entries : []
+        packs.push({
+          id: parsed.id || file.replace(/\.json$/, ''),
+          name: parsed.name || file,
+          count: entries.length,
+        })
+        for (const e of entries) {
+          if (e?.term) builtinTerms.add(e.term.trim().toLowerCase())
+        }
+      } catch {
+        // ignore invalid pack
+      }
+    }
+  }
+
+  let userEntries: StoredUserLexiconEntry[] = []
+  if (fs.existsSync(userPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(userPath, 'utf-8')) as {
+        entries?: StoredUserLexiconEntry[]
+      }
+      if (Array.isArray(parsed.entries)) userEntries = parsed.entries
+    } catch {
+      userEntries = []
+    }
+  }
+
+  return { packs, builtinTerms, builtinCount: builtinTerms.size, userEntries, userPath }
+}
+
+function writeUserLexicon(userPath: string, entries: StoredUserLexiconEntry[]) {
+  atomicWriteJsonFile(userPath, {
+    id: 'user-discovered',
+    name: 'Local AI Auto-Discovered Lexicon',
+    description:
+      'Automatically accumulated by your local LLM while studying videos. Ignored by Git so upstream updates never conflict.',
+    entries,
+  })
+}
+
+function resolveEdgeTtsPython(): string | null {
+  const edgeBin = resolveBinary('edge-tts')
+  if (edgeBin) {
+    try {
+      const head = fs.readFileSync(edgeBin, 'utf-8').slice(0, 260)
+      const firstLine = head.split(/\r?\n/)[0]?.trim() || ''
+      if (firstLine.startsWith('#!')) {
+        let interp = firstLine.slice(2).trim()
+        if (interp.startsWith('/usr/bin/env ')) {
+          const name = interp.replace(/^\/usr\/bin\/env\s+(-S\s+)?/, '').trim().split(/\s+/)[0]
+          const resolved = name ? resolveBinary(name) : null
+          if (resolved) return resolved
+        } else {
+          interp = interp.split(/\s+/)[0]
+          if (interp && fs.existsSync(interp)) return interp
+        }
+      }
+    } catch {
+      // Binary executable; fall through
+    }
+  }
+  const py = process.env.PYTHON_BIN || resolveBinary('python3') || resolveBinary('python')
+  if (py) {
+    const probe = spawnSync(py, ['-c', 'import edge_tts, aiohttp'], { timeout: 2500 })
+    if (probe.status === 0) return py
+  }
+  return null
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+}
+
+export interface EchoLabServerOptions {
+  rootDir: string
+  store: StorageRepository
+  dbPathLabel?: string
+  enableTtsDaemon?: boolean
+  serveStaticDist?: boolean
+}
+
+export interface EchoLabServerController {
+  handleRequest: (req: Request) => Promise<Response>
+  shutdown: () => void
+}
+
+export function createEchoLabApp(opts: EchoLabServerOptions): EchoLabServerController {
+  const { rootDir, store } = opts
+  const dataDir = path.resolve(rootDir, 'public/data')
+  const distDir = path.resolve(rootDir, 'dist')
+  const inFlightTts = new Map<string, Promise<Buffer>>()
+  const inFlightWarmup = new Map<string, Promise<{ ok: boolean; error?: string }>>()
+
+  let edgeDaemonProc: ChildProcess | null = null
+  let edgeDaemonPort: number | null = null
+  let edgeDaemonStarting: Promise<number | null> | null = null
+
+  function stopEdgeTtsDaemon() {
+    const proc = edgeDaemonProc
+    edgeDaemonProc = null
+    edgeDaemonPort = null
+    edgeDaemonStarting = null
+    if (proc && !proc.killed) {
+      try {
+        proc.kill('SIGTERM')
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function ensureEdgeTtsDaemon(): Promise<number | null> {
+    if (opts.enableTtsDaemon === false) return Promise.resolve(null)
+    if (edgeDaemonProc && !edgeDaemonProc.killed && edgeDaemonPort) {
+      return Promise.resolve(edgeDaemonPort)
+    }
+    if (edgeDaemonStarting) return edgeDaemonStarting
+
+    const scriptPath = path.resolve(rootDir, 'scripts/tts_daemon.py')
+    const pyBin = resolveEdgeTtsPython()
+    if (!pyBin || !fs.existsSync(scriptPath)) {
+      return Promise.resolve(null)
+    }
+
+    edgeDaemonStarting = new Promise<number | null>((resolve) => {
+      let settled = false
+      const finish = (port: number | null) => {
+        if (settled) return
+        settled = true
+        edgeDaemonStarting = null
+        resolve(port)
+      }
+
+      const child = spawn(pyBin, [scriptPath], {
+        cwd: rootDir,
+        env: { ...process.env, PATH: buildCrossPlatformPath(), PYTHONUNBUFFERED: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      edgeDaemonProc = child
+
+      const bootTimer = setTimeout(() => {
+        stopEdgeTtsDaemon()
+        finish(null)
+      }, 8000)
+
+      let buf = ''
+      child.stdout.on('data', (chunk: Buffer) => {
+        if (settled) return
+        buf += chunk.toString('utf-8')
+        const nl = buf.indexOf('\n')
+        if (nl !== -1) {
+          const line = buf.slice(0, nl).trim()
+          try {
+            const parsed = JSON.parse(line) as { ok?: boolean; port?: number }
+            if (parsed.ok && typeof parsed.port === 'number' && parsed.port > 0) {
+              clearTimeout(bootTimer)
+              edgeDaemonPort = parsed.port
+              finish(parsed.port)
+              return
+            }
+          } catch {
+            // ignore
+          }
+        }
+      })
+
+      child.on('error', () => {
+        clearTimeout(bootTimer)
+        if (edgeDaemonProc === child) {
+          edgeDaemonProc = null
+          edgeDaemonPort = null
+        }
+        finish(null)
+      })
+
+      child.on('close', () => {
+        clearTimeout(bootTimer)
+        if (edgeDaemonProc === child) {
+          edgeDaemonProc = null
+          edgeDaemonPort = null
+        }
+        finish(null)
+      })
+    })
+
+    return edgeDaemonStarting
+  }
+
+  if (opts.enableTtsDaemon !== false) {
+    void ensureEdgeTtsDaemon()
+  }
+
+  async function handleRequest(req: Request): Promise<Response> {
+    const url = new URL(req.url)
+    const pathname = url.pathname
+
+    try {
+      // 0. Health diagnostics (includes SQLite storage info)
+      if (pathname === '/api/health') {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || resolveBinary('python')
+        const ytdlpBin = resolveBinary('yt-dlp')
+        const uvxBin = resolveBinary('uvx')
+        const edgeTtsBin = resolveBinary('edge-tts')
+
+        let ollamaRunning = false
+        let ollamaModels: string[] = []
+        const ollamaBase = normalizeBaseUrl(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434')
+          .replace(/\/v1$/i, '')
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 1500)
+        try {
+          const r = await fetch(`${ollamaBase}/api/tags`, { signal: ctrl.signal })
+          if (r.ok) {
+            const j = (await r.json()) as { models?: Array<{ name?: string }> }
+            ollamaRunning = true
+            ollamaModels = (j.models || []).map((m) => m.name || '').filter(Boolean)
+          }
+        } catch {
+          ollamaRunning = false
+        } finally {
+          clearTimeout(timer)
+        }
+
+        return jsonResponse({
+          ok: true,
+          platform: process.platform,
+          storage: {
+            engine: 'sqlite',
+            dbPath: opts.dbPathLabel || 'data/echolab.db',
+            videoCount: store.listVideos().length,
+          },
+          capabilities: {
+            coreWorkspace: true,
+            python: Boolean(pythonBin),
+            youtubeImporter: Boolean(pythonBin && (ytdlpBin || uvxBin)),
+            neuralTts: Boolean(edgeTtsBin || uvxBin),
+            ollama: ollamaRunning,
+            ollamaModels,
+          },
+        })
+      }
+
+      // 1. Live Video Catalog & Datasets served straight from SQLite (/data/*)
+      if (pathname === '/data/videos.json' && req.method === 'GET') {
+        return jsonResponse({ videos: store.listVideos() })
+      }
+      if (pathname.startsWith('/data/') && pathname.endsWith('.json') && req.method === 'GET') {
+        const rawId = decodeURIComponent(pathname.slice('/data/'.length, -'.json'.length))
+        if (/^[A-Za-z0-9_-]{2,64}$/.test(rawId)) {
+          const ds = store.getVideoDataset(rawId)
+          if (ds) return jsonResponse(ds)
+        }
+        return jsonResponse({ ok: false, error: 'Dataset not found' }, 404)
+      }
+
+      // 2. Per-Video Multi-Model AI Bundle APIs (SQLite row-level UPSERT, zero file bloat)
+      const aiBundleMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/ai-bundle$/)
+      if (aiBundleMatch) {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = aiBundleMatch[1]
+        if (!store.getVideoDataset(videoId)) {
+          return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
+        }
+        return jsonResponse({ ok: true, bundle: store.getVideoAiBundle(videoId) })
+      }
+
+      const aiItemMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/ai-item$/)
+      if (aiItemMatch) {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = aiItemMatch[1]
+        if (!store.getVideoDataset(videoId)) {
+          return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
+        }
+        const payload = await readJsonBody(req)
+        const profile = payload.profile as {
+          profileKey?: string
+          provider?: string
+          model?: string
+          languageMode?: 'bilingual' | 'english'
+          sliceSeconds?: number
+        }
+        const itemType = String(payload.itemType || '') as AiItemType
+        const itemKey = String(payload.itemKey || '').trim()
+        if (
+          !profile?.profileKey ||
+          !profile?.model ||
+          !['slice_idioms', 'term', 'sentence'].includes(itemType) ||
+          !itemKey ||
+          payload.payload === undefined
+        ) {
+          return jsonResponse({ ok: false, error: 'AI 缓存写入参数不完整' }, 400)
+        }
+        const summary = store.upsertAiItem({
+          videoId,
+          profile: {
+            profileKey: String(profile.profileKey).slice(0, 180),
+            provider: String(profile.provider || 'ollama').slice(0, 64),
+            model: String(profile.model).slice(0, 120),
+            languageMode: profile.languageMode === 'english' ? 'english' : 'bilingual',
+            sliceSeconds: Math.max(30, Math.min(1800, Math.round(Number(profile.sliceSeconds) || 120))),
+          },
+          itemType,
+          itemKey: itemKey.slice(0, 200),
+          contentHash: String(payload.contentHash || '').slice(0, 32),
+          payload: payload.payload as
+            | AiDiscoveredExpression[]
+            | AiTermAnalysis
+            | AiSentenceAnalysis,
+        })
+        return jsonResponse({ ok: true, summary })
+      }
+
+      const aiProfileDeleteMatch = pathname.match(
+        /^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/ai-profile\/delete$/
+      )
+      if (aiProfileDeleteMatch) {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = aiProfileDeleteMatch[1]
+        const payload = await readJsonBody(req)
+        const profileKey = String(payload.profileKey || '').trim()
+        if (!profileKey) return jsonResponse({ ok: false, error: '缺少 profileKey' }, 400)
+        const deleted = store.deleteAiProfile(videoId, profileKey)
+        return jsonResponse({ ok: true, deleted, summaries: store.listAiSummaries(videoId) })
+      }
+
+      // 3. Offline Course Pack Export / Import (.echolab-pack.json)
+      const exportPackMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{2,64})\/export-pack$/)
+      if (exportPackMatch) {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const videoId = exportPackMatch[1]
+        const profilesParam = url.searchParams.get('profiles')
+        const profileKeys = profilesParam
+          ? profilesParam
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined
+        const pack = store.exportOfflinePack(videoId, profileKeys)
+        if (!pack) {
+          return jsonResponse({ ok: false, error: `未找到视频：${videoId}` }, 404)
+        }
+        return jsonResponse(pack, 200, {
+          'Content-Disposition': `attachment; filename="${videoId}.echolab-pack.json"`,
+        })
+      }
+
+      if (pathname === '/api/videos/import-pack') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = (await readJsonBody(req, MAX_PACK_BODY_BYTES)) as unknown as EchoLabOfflinePack
+        try {
+          const meta = store.importOfflinePack(payload)
+          const dataset = store.getVideoDataset(meta.id)
+          return jsonResponse({ ok: true, meta, dataset })
+        } catch (err) {
+          return jsonResponse(
+            { ok: false, error: err instanceof Error ? err.message : '导入离线学习包失败' },
+            400
+          )
+        }
+      }
+
+      // 4. YouTube Auto-Import (runs Python script, then persists immediately into SQLite)
+      if (pathname === '/api/import-youtube') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const urlOrId = String(payload.urlOrId || '').trim()
+        if (!urlOrId) {
+          return jsonResponse({ ok: false, error: '请输入 YouTube 链接或 11 位视频 ID' }, 400)
+        }
+
+        const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || 'python3'
+        const scriptPath = path.resolve(rootDir, 'scripts/auto_import.py')
+        const args = [scriptPath, urlOrId]
+        if (payload.proxy) args.push('--proxy', String(payload.proxy))
+        if (payload.cookies) args.push('--cookies', String(payload.cookies))
+        if (payload.cookiesFile) args.push('--cookies-file', String(payload.cookiesFile))
+        if (payload.sliceSec) args.push('--slice-sec', String(payload.sliceSec))
+        if (payload.aiBaseUrl) args.push('--ai-base-url', String(payload.aiBaseUrl))
+        if (payload.aiModel) args.push('--ai-model', String(payload.aiModel))
+
+        const childEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          PATH: buildCrossPlatformPath(),
+        }
+        if (payload.aiApiKey) {
+          childEnv.ECHOLAB_AI_API_KEY = String(payload.aiApiKey).trim()
+        }
+
+        const result = await runSubprocess({
+          bin: pythonBin,
+          args,
+          cwd: rootDir,
+          env: childEnv,
+          timeoutMs: 180000,
+        })
+
+        if (result.timedOut) {
+          return jsonResponse(
+            { ok: false, error: 'YouTube 自动导入超时（180s），请检查网络或代理配置。' },
+            504
+          )
+        }
+        try {
+          const parsed = JSON.parse(result.stdout.trim()) as {
+            ok?: boolean
+            meta?: VideoMeta
+            dataset?: VideoDataset
+            error?: string
+          }
+          if (parsed.ok && parsed.meta && parsed.dataset) {
+            const savedMeta = store.upsertVideo(parsed.meta, parsed.dataset)
+            return jsonResponse({ ok: true, meta: savedMeta, dataset: parsed.dataset }, 200)
+          }
+          return jsonResponse(parsed, parsed.ok ? 200 : 400)
+        } catch {
+          return jsonResponse(
+            {
+              ok: false,
+              error: (
+                result.stderr ||
+                result.stdout ||
+                '自动导入失败，请确认已安装 python3 与 yt-dlp'
+              ).slice(-400),
+            },
+            result.code === 0 ? 200 : 500
+          )
+        }
+      }
+
+      // 5. Video Metadata Update & Safe Deletion (SQLite + optional disk JSON cleanup)
+      if (pathname === '/api/videos/update-meta') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const id = String(payload.id || '').trim()
+        if (!/^[A-Za-z0-9_-]{2,64}$/.test(id)) {
+          return jsonResponse({ ok: false, error: '无效的视频 ID' }, 400)
+        }
+        const updated = store.updateVideoMeta(id, {
+          title: payload.title ? String(payload.title) : undefined,
+          speakers: payload.speakers ? String(payload.speakers) : undefined,
+          accent: payload.accent ? String(payload.accent) : undefined,
+          tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        })
+        if (!updated) {
+          return jsonResponse({ ok: false, error: `未找到视频元数据：${id}` }, 404)
+        }
+        return jsonResponse({ ok: true, meta: updated })
+      }
+
+      if (pathname === '/api/videos/delete') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const id = String(payload.id || '').trim()
+        if (!/^[A-Za-z0-9_-]{2,64}$/.test(id)) {
+          return jsonResponse({ ok: false, error: '无效的视频 ID' }, 400)
+        }
+        if (id === 'demo-welcome') {
+          return jsonResponse({ ok: false, error: '内置 MIT 演练课程不支持删除' }, 400)
+        }
+        const deleted = store.deleteVideo(id)
+        // Also remove legacy flat file if it existed on disk so syncFromPublicDataDir won't re-import it
+        const legacyDsPath = path.resolve(dataDir, `${id}.json`)
+        if (legacyDsPath.startsWith(dataDir + path.sep) && fs.existsSync(legacyDsPath)) {
+          try {
+            fs.unlinkSync(legacyDsPath)
+          } catch {
+            // ignore
+          }
+        }
+        const catPath = path.join(dataDir, 'videos.json')
+        if (fs.existsSync(catPath)) {
+          try {
+            const cat = JSON.parse(fs.readFileSync(catPath, 'utf-8')) as {
+              videos?: Array<{ id?: string }>
+            }
+            if (Array.isArray(cat.videos) && cat.videos.some((v) => v.id === id)) {
+              atomicWriteJsonFile(catPath, {
+                ...cat,
+                videos: cat.videos.filter((v) => v.id !== id),
+              })
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (!deleted) {
+          return jsonResponse({ ok: false, error: `未找到要删除的视频：${id}` }, 404)
+        }
+        return jsonResponse({ ok: true, id, videos: store.listVideos() })
+      }
+
+      // 6. AI Model Discovery, Warm-Up, Streaming SSE & Non-Streaming Chat
+      if (pathname === '/api/ai/models') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 8000)
+        try {
+          const payload = await readJsonBody(req)
+          const baseUrl = normalizeBaseUrl(payload.baseUrl as string | undefined)
+          const headers: Record<string, string> = {}
+          if (payload.apiKey) headers.Authorization = `Bearer ${String(payload.apiKey).trim()}`
+          const upstream = await fetch(`${baseUrl}/models`, {
+            method: 'GET',
+            headers,
+            signal: ctrl.signal,
+          })
+          if (!upstream.ok) {
+            const text = await upstream.text().catch(() => '')
+            return jsonResponse(
+              { ok: false, error: `模型服务返回 HTTP ${upstream.status}: ${text.slice(0, 200)}` },
+              upstream.status
+            )
+          }
+          const json = (await upstream.json()) as {
+            data?: Array<{ id?: string }>
+            models?: Array<{ name?: string; id?: string }>
+          }
+          const rawIds = Array.isArray(json.data)
+            ? json.data.map((m) => m.id || '').filter(Boolean)
+            : Array.isArray(json.models)
+              ? json.models.map((m) => m.id || m.name || '').filter(Boolean)
+              : []
+          const models = rawIds.map((id) => ({
+            id,
+            isEmbedding: /embed|bge-|e5-|rerank/i.test(id),
+          }))
+          return jsonResponse({ ok: true, models })
+        } catch (e) {
+          const status = e instanceof HttpError ? e.status : 502
+          return jsonResponse(
+            {
+              ok: false,
+              error: `无法连接本地或云端模型服务（请确认 Ollama 已启动，或检查 Base URL）：${e instanceof Error ? e.message : String(e)}`,
+            },
+            status
+          )
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+
+      if (pathname === '/api/ai/warmup') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const baseUrl = normalizeBaseUrl(payload.baseUrl as string | undefined)
+        const model = String(payload.model || 'qwen3.5:9b').trim()
+        const keepAlive = String(payload.keepAlive || '30m').trim()
+        const isOllamaProvider =
+          payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434|host\.docker\.internal:11434/i.test(baseUrl)
+        if (!isOllamaProvider || !model) {
+          return jsonResponse({ ok: true, skipped: true })
+        }
+
+        const key = `${baseUrl}|${model}`
+        let job = inFlightWarmup.get(key)
+        if (!job) {
+          job = (async () => {
+            const ctrl = new AbortController()
+            const timer = setTimeout(() => ctrl.abort(), 45000)
+            try {
+              const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
+              const upstream = await fetch(`${ollamaOrigin}/api/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  model,
+                  prompt: '',
+                  stream: false,
+                  keep_alive: keepAlive,
+                }),
+                signal: ctrl.signal,
+              })
+              if (!upstream.ok) {
+                const errText = await upstream.text().catch(() => '')
+                return { ok: false, error: `HTTP ${upstream.status}: ${errText.slice(0, 160)}` }
+              }
+              await upstream.text().catch(() => '')
+              return { ok: true }
+            } catch (err) {
+              return { ok: false, error: err instanceof Error ? err.message : String(err) }
+            } finally {
+              clearTimeout(timer)
+            }
+          })()
+          inFlightWarmup.set(key, job)
+          job.finally(() => {
+            if (inFlightWarmup.get(key) === job) inFlightWarmup.delete(key)
+          })
+        }
+        const out = await job
+        return jsonResponse(out, out.ok ? 200 : 502)
+      }
+
+      if (pathname === '/api/ai/chat/stream') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const baseUrl = normalizeBaseUrl(payload.baseUrl as string | undefined)
+        const model = String(payload.model || 'qwen3.5:9b').trim()
+        const messages = Array.isArray(payload.messages) ? payload.messages : []
+        if (!model || messages.length === 0) {
+          return jsonResponse({ ok: false, error: '缺少模型名称或提示词消息' }, 400)
+        }
+
+        const isOllamaProvider =
+          payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434|host\.docker\.internal:11434/i.test(baseUrl)
+        const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
+
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 120000)
+        req.signal.addEventListener('abort', () => ctrl.abort())
+
+        let upstream: Response
+        try {
+          if (isOllamaProvider) {
+            const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
+            const nativeBody: Record<string, unknown> = {
+              model,
+              messages,
+              stream: true,
+              keep_alive: '30m',
+              options: {
+                temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+              },
+            }
+            if (isThinkingModel) nativeBody.think = false
+            if (payload.jsonMode) nativeBody.format = 'json'
+            upstream = await fetch(`${ollamaOrigin}/api/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(nativeBody),
+              signal: ctrl.signal,
+            })
+          } else {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+            if (payload.apiKey) headers.Authorization = `Bearer ${String(payload.apiKey).trim()}`
+            const reqBody: Record<string, unknown> = {
+              model,
+              messages,
+              temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+              stream: true,
+            }
+            if (payload.jsonMode) reqBody.response_format = { type: 'json_object' }
+            upstream = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(reqBody),
+              signal: ctrl.signal,
+            })
+          }
+        } catch (e) {
+          clearTimeout(timer)
+          return jsonResponse(
+            {
+              ok: false,
+              error: `连接模型服务超时或失败（请确认 Ollama 正在运行）：${e instanceof Error ? e.message : String(e)}`,
+            },
+            502
+          )
+        }
+
+        if (!upstream.ok || !upstream.body) {
+          clearTimeout(timer)
+          const text = await upstream.text().catch(() => '')
+          return jsonResponse(
+            { ok: false, error: `AI 模型流式调用失败 (HTTP ${upstream.status})：${text.slice(0, 260)}` },
+            upstream.status || 502
+          )
+        }
+
+        const reader = upstream.body.getReader()
+        const encoder = new TextEncoder()
+        const decoder = new TextDecoder()
+
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            let buffer = ''
+            let resolvedModel = model
+            const emit = (obj: Record<string, unknown>) => {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`))
+            }
+            try {
+              while (true) {
+                const { value, done } = await reader.read()
+                if (done) break
+                buffer += decoder.decode(value, { stream: true })
+                const lines = buffer.split('\n')
+                buffer = lines.pop() ?? ''
+                for (const rawLine of lines) {
+                  const line = rawLine.trim()
+                  if (!line) continue
+                  if (isOllamaProvider) {
+                    try {
+                      const obj = JSON.parse(line) as {
+                        message?: { content?: string }
+                        model?: string
+                      }
+                      if (obj.model) resolvedModel = obj.model
+                      if (obj.message?.content) emit({ delta: obj.message.content })
+                    } catch {
+                      // ignore partial line
+                    }
+                  } else if (line.startsWith('data:')) {
+                    const payloadStr = line.slice(5).trim()
+                    if (!payloadStr || payloadStr === '[DONE]') continue
+                    try {
+                      const obj = JSON.parse(payloadStr) as {
+                        choices?: Array<{ delta?: { content?: string } }>
+                        model?: string
+                      }
+                      if (obj.model) resolvedModel = obj.model
+                      const delta = obj.choices?.[0]?.delta?.content
+                      if (delta) emit({ delta })
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
+              }
+              emit({ done: true, model: resolvedModel })
+            } catch (err) {
+              if (!ctrl.signal.aborted) {
+                emit({ error: err instanceof Error ? err.message : String(err) })
+              }
+            } finally {
+              clearTimeout(timer)
+              controller.close()
+            }
+          },
+          cancel() {
+            ctrl.abort()
+            clearTimeout(timer)
+            void reader.cancel().catch(() => {})
+          },
+        })
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          },
+        })
+      }
+
+      if (pathname === '/api/ai/chat') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 120000)
+        req.signal.addEventListener('abort', () => ctrl.abort())
+        try {
+          const payload = await readJsonBody(req)
+          const baseUrl = normalizeBaseUrl(payload.baseUrl as string | undefined)
+          const model = String(payload.model || 'qwen3.5:9b').trim()
+          const messages = Array.isArray(payload.messages) ? payload.messages : []
+          if (!model || messages.length === 0) {
+            return jsonResponse({ ok: false, error: '缺少模型名称或提示词消息' }, 400)
+          }
+
+          const isOllamaProvider =
+            payload.provider === 'ollama' || /127\.0\.0\.1:11434|localhost:11434|host\.docker\.internal:11434/i.test(baseUrl)
+          const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(model)
+
+          if (isOllamaProvider) {
+            const ollamaOrigin = baseUrl.replace(/\/v1$/i, '')
+            const nativeBody: Record<string, unknown> = {
+              model,
+              messages,
+              stream: false,
+              keep_alive: '30m',
+              options: {
+                temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+              },
+            }
+            if (isThinkingModel) nativeBody.think = false
+            if (payload.jsonMode) nativeBody.format = 'json'
+            const upstream = await fetch(`${ollamaOrigin}/api/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(nativeBody),
+              signal: ctrl.signal,
+            })
+            if (!upstream.ok) {
+              const text = await upstream.text().catch(() => '')
+              return jsonResponse(
+                { ok: false, error: `Ollama 模型调用失败 (HTTP ${upstream.status})：${text.slice(0, 260)}` },
+                upstream.status
+              )
+            }
+            const json = (await upstream.json()) as {
+              message?: { content?: string }
+              model?: string
+            }
+            return jsonResponse({
+              ok: true,
+              content: json.message?.content ?? '',
+              model: json.model || model,
+            })
+          }
+
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+          if (payload.apiKey) headers.Authorization = `Bearer ${String(payload.apiKey).trim()}`
+          const reqBody: Record<string, unknown> = {
+            model,
+            messages,
+            temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.3,
+            stream: false,
+          }
+          if (payload.jsonMode) reqBody.response_format = { type: 'json_object' }
+          const upstream = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(reqBody),
+            signal: ctrl.signal,
+          })
+          if (!upstream.ok) {
+            const text = await upstream.text().catch(() => '')
+            return jsonResponse(
+              { ok: false, error: `AI 模型调用失败 (HTTP ${upstream.status})：${text.slice(0, 260)}` },
+              upstream.status
+            )
+          }
+          const json = (await upstream.json()) as {
+            choices?: Array<{ message?: { content?: string } }>
+            model?: string
+          }
+          return jsonResponse({
+            ok: true,
+            content: json.choices?.[0]?.message?.content ?? '',
+            model: json.model || model,
+          })
+        } catch (e) {
+          const status = e instanceof HttpError ? e.status : 502
+          return jsonResponse(
+            {
+              ok: false,
+              error: `连接模型服务超时或失败（请确认 Ollama 正在运行）：${e instanceof Error ? e.message : String(e)}`,
+            },
+            status
+          )
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+
+      // 7. Layered Extensible Lexicon APIs
+      if (pathname === '/api/lexicon') {
+        if (req.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const state = readLexiconState(rootDir)
+        return jsonResponse({
+          ok: true,
+          packs: state.packs,
+          builtinCount: state.builtinCount,
+          userCount: state.userEntries.length,
+          userEntries: state.userEntries,
+        })
+      }
+
+      if (pathname === '/api/lexicon/upsert') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const state = readLexiconState(rootDir)
+        const sourceText = String(payload.sourceText || '')
+        const entries = Array.isArray(payload.entries)
+          ? (payload.entries as Array<{ term?: string; category?: string; zh?: string; en?: string }>)
+          : []
+        const userMap = new Map<string, StoredUserLexiconEntry>()
+        for (const e of state.userEntries) {
+          if (e?.term) userMap.set(e.term.trim().toLowerCase(), e)
+        }
+
+        let added = 0
+        let updated = 0
+        let skipped = 0
+        const nowIso = new Date().toISOString()
+
+        for (const raw of entries) {
+          const term = String(raw?.term || '').trim()
+          const zh = String(raw?.zh || '').trim()
+          const en = String(raw?.en || '').trim()
+          const catRaw = String(raw?.category || 'idiom').toLowerCase()
+          const category = ['idiom', 'phrasal', 'tech', 'slang'].includes(catRaw) ? catRaw : 'idiom'
+
+          const check = validateLexiconCandidate({
+            term,
+            zh,
+            sourceText,
+            existingTerms: state.builtinTerms,
+          })
+          if (!check.ok) {
+            skipped += 1
+            continue
+          }
+
+          const key = term.toLowerCase()
+          const existing = userMap.get(key)
+          if (existing) {
+            existing.seenCount = (existing.seenCount || 1) + 1
+            if (zh && zh.length > (existing.zh || '').length) existing.zh = zh
+            if (en && en.length > (existing.en || '').length) existing.en = en
+            updated += 1
+          } else {
+            userMap.set(key, {
+              term,
+              category,
+              zh,
+              en,
+              addedAt: nowIso,
+              model: String(payload.model || ''),
+              sourceVideoId: String(payload.videoId || ''),
+              seenCount: 1,
+            })
+            added += 1
+          }
+        }
+
+        const nextEntries = Array.from(userMap.values())
+        if (added > 0 || updated > 0) writeUserLexicon(state.userPath, nextEntries)
+        return jsonResponse({ ok: true, added, updated, skipped, userCount: nextEntries.length })
+      }
+
+      if (pathname === '/api/lexicon/delete') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const term = String(payload.term || '').trim().toLowerCase()
+        if (!term) return jsonResponse({ ok: false, error: 'Missing term' }, 400)
+        const state = readLexiconState(rootDir)
+        const next = state.userEntries.filter((e) => e.term.trim().toLowerCase() !== term)
+        writeUserLexicon(state.userPath, next)
+        return jsonResponse({ ok: true, userCount: next.length })
+      }
+
+      if (pathname === '/api/lexicon/reindex') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const pythonBin = process.env.PYTHON_BIN || resolveBinary('python3') || 'python3'
+        const scriptPath = path.resolve(rootDir, 'scripts/reindex_datasets.py')
+        const result = await runSubprocess({
+          bin: pythonBin,
+          args: [scriptPath],
+          cwd: rootDir,
+          timeoutMs: 45000,
+        })
+        if (result.timedOut) {
+          return jsonResponse({ ok: false, error: '词库全量重扫超时（45s）' }, 504)
+        }
+        // Re-import refreshed public/data JSONs back into SQLite
+        if (fs.existsSync(dataDir)) {
+          const catPath = path.join(dataDir, 'videos.json')
+          if (fs.existsSync(catPath)) {
+            try {
+              const cat = JSON.parse(fs.readFileSync(catPath, 'utf-8')) as { videos?: VideoMeta[] }
+              for (const meta of cat.videos || []) {
+                const dsPath = path.join(dataDir, `${meta.id}.json`)
+                if (fs.existsSync(dsPath)) {
+                  const ds = JSON.parse(fs.readFileSync(dsPath, 'utf-8')) as VideoDataset
+                  store.upsertVideo(meta, ds)
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+        try {
+          const parsed = JSON.parse(result.stdout.trim())
+          return jsonResponse(parsed, parsed.ok ? 200 : 500)
+        } catch {
+          return jsonResponse(
+            { ok: false, error: (result.stderr || result.stdout || '重扫失败').slice(-300) },
+            500
+          )
+        }
+      }
+
+      // 8. Persistent Edge-TTS Daemon + Disk Cache + Deduplication (/api/tts)
+      if (pathname === '/api/tts') {
+        if (req.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405)
+        const payload = await readJsonBody(req)
+        const text = String(payload.text || '').replace(/\s+/g, ' ').trim()
+        if (!text || text.length > 1000) {
+          return jsonResponse({ ok: false, error: '朗读文本不能为空且需在 1000 字符以内' }, 400)
+        }
+
+        const engine = payload.engine === 'openai-compat' ? 'openai-compat' : 'edge-neural'
+        const voice =
+          engine === 'openai-compat'
+            ? String(payload.openaiVoice || 'af_heart').trim()
+            : String(payload.voice || 'en-US-AndrewNeural').trim()
+        const rate = /^[+-]\d{1,2}%$/.test(String(payload.rate || ''))
+          ? String(payload.rate)
+          : '+0%'
+        const openaiModel = String(payload.openaiModel || 'kokoro').trim()
+        const safeBase =
+          engine === 'openai-compat'
+            ? normalizeBaseUrl(
+                String(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1')
+              ).replace(/:\/\/[^/@]+@/, '://')
+            : 'edge'
+
+        const cacheDir = path.resolve(rootDir, '.cache/tts')
+        fs.mkdirSync(cacheDir, { recursive: true })
+        const hash = crypto
+          .createHash('sha256')
+          .update(`${engine}|${safeBase}|${openaiModel}|${voice}|${rate}|${text}`)
+          .digest('hex')
+          .slice(0, 24)
+        const cacheFile = path.join(cacheDir, `${hash}.mp3`)
+
+        if (fs.existsSync(cacheFile) && fs.statSync(cacheFile).size > 256) {
+          return new Response(fs.readFileSync(cacheFile), {
+            status: 200,
+            headers: { 'Content-Type': 'audio/mpeg', 'X-TTS-Cache': 'HIT' },
+          })
+        }
+
+        let ttsMode = engine === 'openai-compat' ? 'OPENAI' : 'CLI'
+        let pending = inFlightTts.get(hash)
+        if (!pending) {
+          pending = (async () => {
+            if (engine === 'openai-compat') {
+              const base = normalizeBaseUrl(
+                String(payload.openaiBaseUrl || 'http://127.0.0.1:8880/v1')
+              )
+              const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+              if (payload.openaiApiKey) {
+                headers.Authorization = `Bearer ${String(payload.openaiApiKey).trim()}`
+              }
+              const ctrl = new AbortController()
+              const timer = setTimeout(() => ctrl.abort(), 25000)
+              try {
+                const upstream = await fetch(`${base}/audio/speech`, {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({
+                    model: openaiModel,
+                    voice,
+                    input: text,
+                    response_format: 'mp3',
+                  }),
+                  signal: ctrl.signal,
+                })
+                if (!upstream.ok) {
+                  const errText = await upstream.text().catch(() => '')
+                  throw new HttpError(
+                    upstream.status,
+                    `TTS 接口返回 HTTP ${upstream.status}: ${errText.slice(0, 200)}`
+                  )
+                }
+                const buf = Buffer.from(await upstream.arrayBuffer())
+                const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`
+                try {
+                  fs.writeFileSync(tmp, buf)
+                  fs.renameSync(tmp, cacheFile)
+                } finally {
+                  if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+                }
+                return buf
+              } finally {
+                clearTimeout(timer)
+              }
+            }
+
+            const daemonPort = await ensureEdgeTtsDaemon()
+            if (daemonPort) {
+              const ctrl = new AbortController()
+              const timer = setTimeout(() => ctrl.abort(), 22000)
+              try {
+                const upstream = await fetch(`http://127.0.0.1:${daemonPort}/synthesize`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    text,
+                    voice,
+                    rate,
+                    proxy: payload.proxy ? String(payload.proxy).trim() : '',
+                  }),
+                  signal: ctrl.signal,
+                })
+                if (upstream.ok) {
+                  const buf = Buffer.from(await upstream.arrayBuffer())
+                  if (buf.length > 256) {
+                    ttsMode = 'DAEMON'
+                    const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`
+                    try {
+                      fs.writeFileSync(tmp, buf)
+                      fs.renameSync(tmp, cacheFile)
+                    } finally {
+                      if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+                    }
+                    return buf
+                  }
+                }
+              } catch {
+                // fall through to CLI
+              } finally {
+                clearTimeout(timer)
+              }
+            }
+
+            const edgeBin = resolveBinary('edge-tts')
+            const uvxBin = resolveBinary('uvx')
+            if (!edgeBin && !uvxBin) {
+              throw new HttpError(503, '未找到 edge-tts 或 uvx，请安装 edge-tts 或切换为浏览器内置语音')
+            }
+            const tmpFile = `${cacheFile}.${process.pid}.${Date.now()}.mp3`
+            const ttsArgs = ['--voice', voice, `--rate=${rate}`, '--text', text, '--write-media', tmpFile]
+            if (payload.proxy && String(payload.proxy).trim()) {
+              ttsArgs.push('--proxy', String(payload.proxy).trim())
+            }
+            try {
+              const sub = await runSubprocess({
+                bin: edgeBin || uvxBin!,
+                args: edgeBin ? ttsArgs : ['edge-tts', ...ttsArgs],
+                cwd: rootDir,
+                timeoutMs: 25000,
+              })
+              if (sub.timedOut) throw new HttpError(504, 'edge-tts 合成超时')
+              if (sub.code !== 0 || !fs.existsSync(tmpFile) || fs.statSync(tmpFile).size <= 256) {
+                throw new HttpError(502, sub.stderr.slice(-260) || `edge-tts exit ${sub.code}`)
+              }
+              fs.renameSync(tmpFile, cacheFile)
+              return fs.readFileSync(cacheFile)
+            } finally {
+              if (fs.existsSync(tmpFile)) {
+                try {
+                  fs.unlinkSync(tmpFile)
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          })()
+          inFlightTts.set(hash, pending)
+          pending.finally(() => {
+            if (inFlightTts.get(hash) === pending) inFlightTts.delete(hash)
+          })
+        }
+
+        const mp3 = await pending
+        return new Response(new Uint8Array(mp3), {
+          status: 200,
+          headers: {
+            'Content-Type': 'audio/mpeg',
+            'X-TTS-Cache': 'MISS',
+            'X-TTS-Mode': ttsMode,
+          },
+        })
+      }
+
+      // 9. Static Production / Docker Frontend Hosting (`dist/`)
+      if (opts.serveStaticDist && fs.existsSync(distDir)) {
+        const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
+        const candidate = path.resolve(distDir, rel)
+        if (candidate.startsWith(distDir + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          const ext = path.extname(candidate).toLowerCase()
+          return new Response(Bun.file(candidate), {
+            headers: { 'Content-Type': MIME_BY_EXT[ext] || 'application/octet-stream' },
+          })
+        }
+        // SPA fallback for client routes (never for /api/* or /data/*)
+        if (!pathname.startsWith('/api/') && !pathname.startsWith('/data/')) {
+          const indexFile = path.join(distDir, 'index.html')
+          if (fs.existsSync(indexFile)) {
+            return new Response(Bun.file(indexFile), {
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            })
+          }
+        }
+      }
+
+      return jsonResponse({ ok: false, error: `Not found: ${pathname}` }, 404)
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 500
+      return jsonResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }, status)
+    }
+  }
+
+  return {
+    handleRequest,
+    shutdown() {
+      stopEdgeTtsDaemon()
+      store.close()
+    },
+  }
+}
+
+if (import.meta.main) {
+  const rootDir = process.cwd()
+  const dbPath = process.env.ECHOLAB_DB_PATH || path.resolve(rootDir, 'data/echolab.db')
+  const host = process.env.ECHOLAB_HOST || '127.0.0.1'
+  const port = Number(process.env.ECHOLAB_PORT || process.env.PORT || '5175')
+  const serveStaticDist = process.env.ECHOLAB_SERVE_DIST !== '0'
+
+  const store = new SqliteStore(dbPath)
+  const synced = store.syncFromPublicDataDir(path.resolve(rootDir, 'public/data'))
+  const app = createEchoLabApp({
+    rootDir,
+    store,
+    dbPathLabel: path.relative(rootDir, dbPath) || dbPath,
+    enableTtsDaemon: true,
+    serveStaticDist,
+  })
+
+  const server = Bun.serve({
+    hostname: host,
+    port,
+    idleTimeout: 120,
+    fetch: (req) => app.handleRequest(req),
+  })
+
+  console.log(
+    `[EchoLab Server] http://${server.hostname}:${server.port} | SQLite: ${dbPath} (migrated ${synced.importedVideos} videos, ${synced.importedProfiles} AI packs)`
+  )
+
+  const cleanup = () => {
+    server.stop(true)
+    app.shutdown()
+    process.exit(0)
+  }
+  process.on('SIGINT', cleanup)
+  process.on('SIGTERM', cleanup)
+}

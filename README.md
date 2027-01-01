@@ -76,7 +76,7 @@ flowchart LR
 
 > Open **Settings (`,`) → Backup & Health** anytime to inspect live environment diagnostics (`✓` / `○`) for Python, `yt-dlp`, `edge-tts`, and Ollama.
 
-### 1. Install & Run
+### 1. Run Locally (Recommended on Apple Silicon / Desktop)
 
 ```bash
 git clone https://github.com/martinx/echolab.git
@@ -85,7 +85,23 @@ bun install
 bun run dev
 ```
 
-Open **`http://localhost:5175`** in Chrome / Edge / Arc / Brave (recommended for Web Speech API recording).
+Open **`http://127.0.0.1:5175`** in Chrome / Edge / Arc / Brave. EchoLab uses Bun's built-in **SQLite** (`data/echolab.db`, zero external DB setup) to store imported videos and multi-model AI bundles, and automatically ships an original MIT Demo with pre-computed offline AI analyses.
+
+### Option B: One-Command Docker Launch (Includes Bun + Python + yt-dlp + edge-tts)
+
+```bash
+git clone https://github.com/martinx/echolab.git
+cd echolab
+docker compose up -d
+```
+
+Open **`http://localhost:5175`**. SQLite data (`echolab_data`) and TTS audio cache (`echolab_cache`) persist automatically across restarts, and the container connects to host Ollama via `http://host.docker.internal:11434/v1`.
+
+### Offline Course Packs (`.echolab-pack.json`) & Multi-Model AI Isolation
+
+- Every video's AI analyses (slice idioms, term deep-dives, sentence breakdowns) are persisted in SQLite partitioned by **`model + languageMode + sliceSeconds`** — switching models or slice durations never overwrites earlier model results.
+- Background preloading runs at low priority while you listen (configurable in **Settings → AI Model**, auto-yields immediately when you click any manual AI action).
+- Click **Export Offline Pack** on any video to share a single `.echolab-pack.json` file; learners without Ollama or internet can import it in 1 click and read all precomputed AI deep-dives offline.
 
 ### 2. Enable Local AI Coach with Ollama (Free & Private)
 

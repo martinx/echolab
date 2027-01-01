@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "videoId": "demo-welcome",
+  "profiles": {
+    "offline-curated::EchoLab MIT Offline Pack::bilingual::120s": {
+      "summary": {
+        "profileKey": "offline-curated::EchoLab MIT Offline Pack::bilingual::120s",
+        "provider": "offline-curated",
+        "model": "EchoLab MIT Offline Pack",
+        "languageMode": "bilingual",
+        "sliceSeconds": 120,
+        "slicesMined": 1,
+        "termsAnalyzed": 4,
+        "sentencesAnalyzed": 2,
+        "updatedAt": 1798725600000
+      },
+      "sliceIdioms": {
+        "slice-01": [
+          {
+            "term": "run into",
+            "category": "phrasal",
+            "zh": "遇到（问题、瓶颈或意外情况）",
+            "en": "encounter an unexpected issue or obstacle",
+            "whyImportant": "工程复盘高频口语动词短语，连读时常听成 run-in-to"
+          },
+          {
+            "term": "bolt on",
+            "category": "idiom",
+            "zh": "事后硬打补丁拼上去（与 baked in 相对）",
+            "en": "add hastily as an afterthought rather than designing in from the start",
+            "whyImportant": "架构评审高频对比表达：baked in vs. bolted on"
+          },
+          {
+            "term": "tail latency",
+            "category": "tech",
+            "zh": "长尾延迟（P99 / P999 慢请求耗时）",
+            "en": "the slowest percentile of response times (e.g. p99)",
+            "whyImportant": "分布式系统性能讨论核心术语，区别于平均延迟"
+          }
+        ]
+      },
+      "termAnalyses": {
+        "seg-0001::under the hood": {
+          "term": "under the hood",
+          "contextMeaningZh": "在底层内部实现里（系统看不见的内部机制）",
+          "coreMetaphorBridge": "画面联想：掀开汽车引擎盖（hood）看里面的发动机齿轮。在技术讨论里，表示剥开表面 API，直接看底层架构是如何运转的。",
+          "nuanceAndUsage": "硅谷工程师日常最高频隐喻之一，比 internally 更口语、更有画面感。",
+          "sentenceIdioms": [
+            {
+              "phrase": "walk through",
+              "meaningZh": "一步步带你过一遍",
+              "tip": "连读时 walk 的 k 轻弱化，重音在 through"
+            },
+            {
+              "phrase": "traffic spikes",
+              "meaningZh": "突发流量尖峰",
+              "tip": "监控曲线上突然冲起来的尖刺画面"
+            }
+          ],
+          "nativeAlternatives": [
+            {
+              "en": "Let's look under the hood to see why p99 latency jumped after the deploy.",
+              "zh": "咱们看看底层机制，排查为什么发版后 P99 延迟飙升了。"
+            },
+            {
+              "en": "The API looks simple on the surface, but it coordinates five queues under the hood.",
+              "zh": "这个 API 表面很简洁，底层其实协调了五个队列。"
+            }
+          ],
+          "generatedAt": 1798725600000,
+          "model": "EchoLab MIT Offline Pack"
+        },
+        "seg-0003::trade-off": {
+          "term": "trade-off",
+          "contextMeaningZh": "架构权衡 / 鱼与熊掌的取舍",
+          "coreMetaphorBridge": "画面联想：拿一样东西去换另一样（trade off）。缓存带来更低的数据库压力，代价是可能读到旧数据——这就是最经典的工程权衡。",
+          "nuanceAndUsage": "资深工程师聊方案设计时必用词，展现系统思维而非非黑即白。",
+          "sentenceIdioms": [
+            {
+              "phrase": "stale reads",
+              "meaningZh": "读到过期脏数据",
+              "tip": "stale 原义是面包不新鲜变干了"
+            },
+            {
+              "phrase": "figure out",
+              "meaningZh": "摸清楚 / 算明白",
+              "tip": "快读时常连读成 fig-ger-out"
+            }
+          ],
+          "nativeAlternatives": [
+            {
+              "en": "There is always a trade-off between strong consistency and low write latency.",
+              "zh": "强一致性和低写入延迟之间永远存在权衡。"
+            },
+            {
+              "en": "We documented the main trade-offs before locking in the storage engine.",
+              "zh": "在定下存储引擎前，我们把核心取舍都写进了文档。"
+            }
+          ],
+          "generatedAt": 1798725600000,
+          "model": "EchoLab MIT Offline Pack"
+        },
+        "seg-0005::baked in": {
+          "term": "baked in",
+          "contextMeaningZh": "从一开始就原生融进设计里的",
+          "coreMetaphorBridge": "画面联想：揉面烘焙蛋糕时就已经烤进面团里的配料，和出炉后再撒上去（bolted on）完全不同。",
+          "nuanceAndUsage": "常与 bolted on as an afterthought 形成鲜明对比，强调原生架构优雅性。",
+          "sentenceIdioms": [
+            {
+              "phrase": "bolted on",
+              "meaningZh": "事后用螺丝硬拧上去的补丁",
+              "tip": "典型负向架构评价短语"
+            },
+            {
+              "phrase": "as an afterthought",
+              "meaningZh": "事后才想起来补救的",
+              "tip": "after-thought 重音在第一音节"
+            }
+          ],
+          "nativeAlternatives": [
+            {
+              "en": "Observability should be baked in from day one, not bolted on after an outage.",
+              "zh": "可观测性应该从第一天就原生内置，而不是出故障后才打补丁。"
+            },
+            {
+              "en": "Backpressure is baked in at the protocol layer.",
+              "zh": "背压机制原生融在协议层里。"
+            }
+          ],
+          "generatedAt": 1798725600000,
+          "model": "EchoLab MIT Offline Pack"
+        },
+        "seg-0007::fall back to": {
+          "term": "fall back to",
+          "contextMeaningZh": "安全降级回退到备用方案",
+          "coreMetaphorBridge": "画面联想：前线防线失效时，部队有秩序地撤退到预先修好的第二道防线（fallback）。",
+          "nuanceAndUsage": "高可用与容错设计的核心动词短语，名词形式 fallback 同样高频。",
+          "sentenceIdioms": [
+            {
+              "phrase": "goes unreachable",
+              "meaningZh": "变得不可达 / 失联",
+              "tip": "比 becomes unavailable 更口语自然"
+            },
+            {
+              "phrase": "read-only snapshot",
+              "meaningZh": "只读快照兜底",
+              "tip": "高可用降级经典策略"
+            }
+          ],
+          "nativeAlternatives": [
+            {
+              "en": "If the neural TTS daemon times out, the client falls back to browser speech automatically.",
+              "zh": "如果神经语音服务超时，客户端会自动降级到浏览器语音。"
+            },
+            {
+              "en": "Always define a safe fallback path when calling an external API.",
+              "zh": "调用外部接口时一定要定义安全的降级兜底路径。"
+            }
+          ],
+          "generatedAt": 1798725600000,
+          "model": "EchoLab MIT Offline Pack"
+        }
+      },
+      "sentenceAnalyses": {
+        "seg-0001": {
+          "segId": "seg-0001",
+          "translationZh": "欢迎来到 EchoLab。在导入你的第一个 YouTube 技术视频前，先来看看我们的 API 底层是怎么扛住流量尖峰的。",
+          "structureBreakdown": "Welcome to EchoLab. / Before you import your first YouTube talk, / let's walk through / how our API handles traffic spikes / under the hood.（主干：let's walk through + how 引导宾语从句）",
+          "listeningTraps": "walk through 与 how our 连读较快；under the hood 中 the 弱读为 /ðə/，整体像 un-der-thə-hood。",
+          "keyChunks": [
+            { "chunk": "walk through", "meaning": "带你一步步过一遍" },
+            { "chunk": "handles traffic spikes", "meaning": "应对突发流量尖峰" },
+            { "chunk": "under the hood", "meaning": "在底层实现机制里" }
+          ],
+          "generatedAt": 1798725600000,
+          "model": "EchoLab MIT Offline Pack"
+        },
+        "seg-0005": {
+          "segId": "seg-0005",
+          "translationZh": "注意限流和重试抖动是从一开始就原生融在客户端边界里的，而不是事后硬打补丁拼上去的。",
+          "structureBreakdown": "Notice how rate limiting and retry jitter / are baked in / at the client boundary / rather than bolted on / as an afterthought.",
+          "listeningTraps": "baked in 连读成 bake-din；bolted on 中 t 发生美音闪音听起来像 bol-ded-on。",
+          "keyChunks": [
+            { "chunk": "baked in", "meaning": "原生内置在设计里" },
+            { "chunk": "rather than bolted on", "meaning": "而不是事后硬拼上去" },
+            { "chunk": "as an afterthought", "meaning": "作为事后补救的想法" }
+          ],
+          "generatedAt": 1798725600000,
+          "model": "EchoLab MIT Offline Pack"
+        }
+      }
+    }
+  }
+}

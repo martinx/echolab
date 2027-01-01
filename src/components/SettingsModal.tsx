@@ -58,6 +58,11 @@ interface Props {
 interface HealthCheckData {
   ok: boolean
   platform: string
+  storage?: {
+    engine: string
+    dbPath: string
+    videoCount: number
+  }
   capabilities: {
     coreWorkspace: boolean
     python: boolean
@@ -611,6 +616,41 @@ export function SettingsModal({
 
               <div className="setting-row">
                 <div>
+                  <div className="setting-name">导入/打开视频时后台自动异步生成 AI 解析</div>
+                  <div className="setting-desc">
+                    默认开启：在你看视频/盲听时后台静默按当前模型与切分时长预生成隐藏习语和精讲并存入 SQLite（不同模型结果互不覆盖；关闭后恢复纯手工点击）
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.aiAutoPreload}
+                  disabled={!settings.aiEnabled}
+                  onChange={(e) => update('aiAutoPreload', e.target.checked)}
+                />
+              </div>
+
+              <div className="setting-row">
+                <div>
+                  <div className="setting-name">后台异步预热范围（滑动窗口）</div>
+                  <div className="setting-desc">
+                    优先预热当前及后续若干切片，跟随学习进度自动向后滚动；也可在主界面一键「预热全片」或「暂停」
+                  </div>
+                </div>
+                <select
+                  className="mini-select"
+                  disabled={!settings.aiEnabled || !settings.aiAutoPreload}
+                  value={settings.aiPreloadWindowSlices}
+                  onChange={(e) => update('aiPreloadWindowSlices', Number(e.target.value))}
+                >
+                  <option value={3}>当前 + 后续 2 个切片（共 3 段）</option>
+                  <option value={5}>当前 + 后续 4 个切片（共 5 段，推荐）</option>
+                  <option value={10}>当前 + 后续 9 个切片（共 10 段）</option>
+                  <option value={0}>全片自动后台预热（适合短视频）</option>
+                </select>
+              </div>
+
+              <div className="setting-row">
+                <div>
                   <div className="setting-name">进入空白/稀疏切分自动 AI 预热本段习语</div>
                   <div className="setting-desc">
                     当切分内静态命中不足 2 个习语时，自动由本机模型挖掘本段隐藏习语并缓存
@@ -981,8 +1021,17 @@ export function SettingsModal({
                       {
                         ok: health.capabilities.coreWorkspace,
                         label: '核心精听工作台 + 浏览器语音',
-                        detail: '内置 MIT Demo 无需任何外部依赖即可使用',
+                        detail: '内置 MIT Demo 含离线预置 AI 解析，零依赖即可体验',
                       },
+                      ...(health.storage
+                        ? [
+                            {
+                              ok: true,
+                              label: `本地数据库 (${health.storage.engine.toUpperCase()})`,
+                              detail: `${health.storage.dbPath} · 已存储 ${health.storage.videoCount} 个视频（WAL 模式防膨胀）`,
+                            },
+                          ]
+                        : []),
                       {
                         ok: health.capabilities.python,
                         label: 'Python 3 运行环境',

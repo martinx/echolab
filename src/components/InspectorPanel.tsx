@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  AiBundleSummary,
   AiSentenceAnalysis,
   AiTermAnalysis,
   AppSettings,
@@ -28,13 +29,23 @@ import type {
   ExpressionItem,
   ExpressionOccurrence,
   Segment,
+  VideoAiBundle,
   WordbookEntry,
 } from '../types'
+import {
+  acquireInteractiveAiSlot,
+  makeAiProfileMeta,
+  makeTermBundleItemKey,
+  resolveSentenceFromBundle,
+  resolveTermFromBundle,
+  saveVideoAiItem,
+} from '../utils/aiBundleClient'
 import {
   analyzeSentenceWithAi,
   analyzeTermWithAi,
   getCachedSentenceAnalysis,
   getCachedTermAnalysis,
+  hashTextContent,
   saveCachedSentenceAnalysis,
   saveCachedTermAnalysis,
 } from '../utils/aiClient'
@@ -80,6 +91,7 @@ interface Props {
   settings: AppSettings
   videoId: string
   videoTitle: string
+  videoAiBundle: VideoAiBundle | null
   activeSegment: Segment | null
   surroundingContext: string
   categoryMeta: Record<ExpressionCategory, { label: string; cls: string }>
@@ -91,6 +103,13 @@ interface Props {
   savedToast: string | null
   onToggleFollowMode: () => void
   onEditorOpenChange: (open: boolean) => void
+  onAiItemPersisted?: (
+    profileKey: string,
+    itemType: 'term' | 'sentence',
+    itemKey: string,
+    payload: AiTermAnalysis | AiSentenceAnalysis,
+    summary?: AiBundleSummary | null
+  ) => void
   onChangeNote: (val: string) => void
   onChangeSaveGroup: (groupId: string) => void
   onAddGroup: (label: string) => void
@@ -129,6 +148,7 @@ export function InspectorPanel({
   settings,
   videoId,
   videoTitle,
+  videoAiBundle,
   activeSegment,
   surroundingContext,
   categoryMeta,
@@ -140,6 +160,7 @@ export function InspectorPanel({
   savedToast,
   onToggleFollowMode,
   onEditorOpenChange,
+  onAiItemPersisted,
   onChangeNote,
   onChangeSaveGroup,
   onAddGroup,
@@ -155,14 +176,25 @@ export function InspectorPanel({
   const [activeTab, setActiveTab] = useState<InspectorTab>('contexts')
   const [editorOpen, setEditorOpen] = useState(false)
   const [aiAnalysis, setAiAnalysis] = useState<AiTermAnalysis | null>(null)
+  const [aiIsOfflineFallback, setAiIsOfflineFallback] = useState(false)
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState<string | null>(null)
 
   // Sentence Spotlight AI analysis (Mode 1 when active sentence has no matched idiom)
   const [sentAi, setSentAi] = useState<AiSentenceAnalysis | null>(null)
+  const [sentAiIsOfflineFallback, setSentAiIsOfflineFallback] = useState(false)
   const [sentAiLoading, setSentAiLoading] = useState(false)
   const [sentAiError, setSentAiError] = useState<string | null>(null)
   const [speakingText, setSpeakingText] = useState<string | null>(null)
+
+  const currentProfile = useMemo(() => makeAiProfileMeta(settings), [
+    settings.aiProvider,
+    settings.aiBaseUrl,
+    settings.aiModel,
+    settings.aiLanguageMode,
+    settings.targetSliceSeconds,
+  ])
+  const allowOfflineFallback = !settings.aiEnabled || videoId === 'demo-welcome'
 
   const termAiGuardRef = useRef(createLatestRequestGuard())
   const termAiAbortRef = useRef<AbortController | null>(null)
@@ -196,7 +228,7 @@ export function InspectorPanel({
     }
   }, [inspected?.term])
 
-  // Load cached sentence AI analysis whenever activeSegment or AI model/provider/language changes
+  // Load cached sentence AI analysis from SQLite video bundle (with offline fallback) or localStorage
   useEffect(() => {
     sentAiGuardRef.current.invalidate()
     sentAiAbortRef.current?.abort()
@@ -204,11 +236,27 @@ export function InspectorPanel({
     setSentAiError(null)
     if (!activeSegment) {
       setSentAi(null)
+      setSentAiIsOfflineFallback(false)
       return
     }
+    const fromBundle = resolveSentenceFromBundle(
+      videoAiBundle,
+      currentProfile.profileKey,
+      activeSegment.id,
+      allowOfflineFallback
+    )
+    if (fromBundle) {
+      setSentAi(fromBundle.value)
+      setSentAiIsOfflineFallback(fromBundle.isOfflineFallback)
+      return
+    }
+    setSentAiIsOfflineFallback(false)
     setSentAi(getCachedSentenceAnalysis(videoId, activeSegment.id, settings, activeSegment.text))
   }, [
     videoId,
+    videoAiBundle,
+    currentProfile.profileKey,
+    allowOfflineFallback,
     activeSegment?.id,
     activeSegment?.text,
     settings.aiProvider,
@@ -228,8 +276,21 @@ export function InspectorPanel({
     const targetSegId = activeSegment.id
     const targetSentence = activeSegment.text
     const targetSettings = settings
+    const targetProfile = currentProfile
 
     if (!forceRefresh) {
+      const fromBundle = resolveSentenceFromBundle(
+        videoAiBundle,
+        targetProfile.profileKey,
+        targetSegId,
+        false
+      )
+      if (fromBundle) {
+        setSentAi(fromBundle.value)
+        setSentAiIsOfflineFallback(false)
+        setSentAiError(null)
+        return
+      }
       const cached = getCachedSentenceAnalysis(
         targetVideoId,
         targetSegId,
@@ -238,6 +299,7 @@ export function InspectorPanel({
       )
       if (cached) {
         setSentAi(cached)
+        setSentAiIsOfflineFallback(false)
         setSentAiError(null)
         return
       }
@@ -247,9 +309,11 @@ export function InspectorPanel({
     const controller = new AbortController()
     sentAiAbortRef.current = controller
     const token = sentAiGuardRef.current.next()
+    const releaseGpu = acquireInteractiveAiSlot()
 
     setSentAiLoading(true)
     setSentAiError(null)
+    setSentAiIsOfflineFallback(false)
     try {
       const res = await analyzeSentenceWithAi({
         settings: targetSettings,
@@ -264,16 +328,38 @@ export function InspectorPanel({
           }
         },
       })
-      // Always cache under its own exact context key
       saveCachedSentenceAnalysis(targetVideoId, targetSegId, res, targetSettings, targetSentence)
-      // Only update visible UI if this request is still the latest active one (P1-05)
+      // Persist into SQLite video AI bundle so it survives cache eviction & exports in offline packs
+      const summary = await saveVideoAiItem({
+        videoId: targetVideoId,
+        profile: targetProfile,
+        itemType: 'sentence',
+        itemKey: targetSegId,
+        contentHash: hashTextContent(targetSentence),
+        payload: res,
+      })
+      onAiItemPersisted?.(targetProfile.profileKey, 'sentence', targetSegId, res, summary)
       if (sentAiGuardRef.current.isCurrent(token)) {
         setSentAi(res)
       }
     } catch (e) {
       if (controller.signal.aborted || !sentAiGuardRef.current.isCurrent(token)) return
-      setSentAiError(e instanceof Error ? e.message : String(e))
+      // Graceful fallback to any bundled offline AI profile if Ollama is unreachable
+      const offlineHit = resolveSentenceFromBundle(
+        videoAiBundle,
+        targetProfile.profileKey,
+        targetSegId,
+        true
+      )
+      if (offlineHit) {
+        setSentAi(offlineHit.value)
+        setSentAiIsOfflineFallback(true)
+        setSentAiError(null)
+      } else {
+        setSentAiError(e instanceof Error ? e.message : String(e))
+      }
     } finally {
+      releaseGpu()
       if (sentAiGuardRef.current.isCurrent(token)) {
         setSentAiLoading(false)
       }
@@ -300,8 +386,23 @@ export function InspectorPanel({
       const targetTerm = inspected.term
       const targetSentence = contextSentenceObj.text || inspected.term
       const targetSettings = settings
+      const targetProfile = currentProfile
+      const bundleItemKey = makeTermBundleItemKey(targetSegId, targetTerm)
 
       if (!forceRefresh) {
+        const fromBundle = resolveTermFromBundle(
+          videoAiBundle,
+          targetProfile.profileKey,
+          targetSegId,
+          targetTerm,
+          false
+        )
+        if (fromBundle) {
+          setAiAnalysis(fromBundle.value)
+          setAiIsOfflineFallback(false)
+          setAiError(null)
+          return
+        }
         const cached = getCachedTermAnalysis(
           targetVideoId,
           targetSegId,
@@ -311,6 +412,7 @@ export function InspectorPanel({
         )
         if (cached) {
           setAiAnalysis(cached)
+          setAiIsOfflineFallback(false)
           setAiError(null)
           return
         }
@@ -320,9 +422,11 @@ export function InspectorPanel({
       const controller = new AbortController()
       termAiAbortRef.current = controller
       const token = termAiGuardRef.current.next()
+      const releaseGpu = acquireInteractiveAiSlot()
 
       setAiLoading(true)
       setAiError(null)
+      setAiIsOfflineFallback(false)
       try {
         const res = await analyzeTermWithAi({
           settings: targetSettings,
@@ -345,22 +449,55 @@ export function InspectorPanel({
           targetSettings,
           targetSentence
         )
+        const summary = await saveVideoAiItem({
+          videoId: targetVideoId,
+          profile: targetProfile,
+          itemType: 'term',
+          itemKey: bundleItemKey,
+          contentHash: hashTextContent(targetSentence),
+          payload: res,
+        })
+        onAiItemPersisted?.(targetProfile.profileKey, 'term', bundleItemKey, res, summary)
         if (termAiGuardRef.current.isCurrent(token)) {
           setAiAnalysis(res)
         }
       } catch (e) {
         if (controller.signal.aborted || !termAiGuardRef.current.isCurrent(token)) return
-        setAiError(e instanceof Error ? e.message : String(e))
+        const offlineHit = resolveTermFromBundle(
+          videoAiBundle,
+          targetProfile.profileKey,
+          targetSegId,
+          targetTerm,
+          true
+        )
+        if (offlineHit) {
+          setAiAnalysis(offlineHit.value)
+          setAiIsOfflineFallback(true)
+          setAiError(null)
+        } else {
+          setAiError(e instanceof Error ? e.message : String(e))
+        }
       } finally {
+        releaseGpu()
         if (termAiGuardRef.current.isCurrent(token)) {
           setAiLoading(false)
         }
       }
     },
-    [inspected, settings, videoId, videoTitle, contextSentenceObj, surroundingContext]
+    [
+      inspected,
+      settings,
+      videoId,
+      videoTitle,
+      videoAiBundle,
+      currentProfile,
+      contextSentenceObj,
+      surroundingContext,
+      onAiItemPersisted,
+    ]
   )
 
-  // Load cached AI analysis immediately when term/model/sentence changes;
+  // Load cached AI analysis immediately from SQLite bundle or localStorage when term/model/sentence changes;
   // abort any stale in-flight request so old response A never overwrites new term B (P1-05)
   useEffect(() => {
     termAiGuardRef.current.invalidate()
@@ -368,10 +505,24 @@ export function InspectorPanel({
     setAiLoading(false)
     if (!inspected) {
       setAiAnalysis(null)
+      setAiIsOfflineFallback(false)
       setAiError(null)
       return
     }
     const segId = contextSentenceObj.segId || 'global'
+    const fromBundle = resolveTermFromBundle(
+      videoAiBundle,
+      currentProfile.profileKey,
+      segId,
+      inspected.term,
+      allowOfflineFallback
+    )
+    if (fromBundle) {
+      setAiAnalysis(fromBundle.value)
+      setAiIsOfflineFallback(fromBundle.isOfflineFallback)
+      setAiError(null)
+      return
+    }
     const cached = getCachedTermAnalysis(
       videoId,
       segId,
@@ -380,6 +531,7 @@ export function InspectorPanel({
       contextSentenceObj.text || inspected.term
     )
     setAiAnalysis(cached)
+    setAiIsOfflineFallback(false)
     setAiError(null)
     if (activeTab === 'ai' && !cached && settings.aiEnabled && !followMode) {
       void runAiExplain(false)
@@ -389,6 +541,9 @@ export function InspectorPanel({
     contextSentenceObj.segId,
     contextSentenceObj.text,
     videoId,
+    videoAiBundle,
+    currentProfile.profileKey,
+    allowOfflineFallback,
     activeTab,
     followMode,
     settings.aiEnabled,
@@ -567,7 +722,12 @@ export function InspectorPanel({
                 <>
                   <div className="sense-card sense-card-ai">
                     <div className="sense-card-label">
-                      地道意译 ({sentAi.model}){sentAiLoading ? ' · 实时流式输出中...' : ''}
+                      地道意译 ({sentAi.model})
+                      {sentAiLoading
+                        ? ' · 实时流式输出中...'
+                        : sentAiIsOfflineFallback
+                          ? ' · 离线预置包'
+                          : ''}
                     </div>
                     <div className="sense-zh">{sentAi.translationZh}</div>
                   </div>
@@ -842,7 +1002,13 @@ export function InspectorPanel({
               <div className="ai-bar-meta">
                 <span className="ai-model-pill">
                   <Bot size={12} /> {aiAnalysis?.model || settings.aiModel}
-                  {aiLoading ? ' · 实时输出中...' : aiAnalysis ? ' · 已缓存' : ''}
+                  {aiLoading
+                    ? ' · 实时输出中...'
+                    : aiIsOfflineFallback
+                      ? ' · 离线预置包'
+                      : aiAnalysis
+                        ? ' · 本地库已存'
+                        : ''}
                 </span>
                 <div className="ai-bar-actions">
                   <button
@@ -875,9 +1041,9 @@ export function InspectorPanel({
                 </div>
               )}
 
-              {!settings.aiEnabled ? (
+              {!settings.aiEnabled && !aiAnalysis ? (
                 <div className="empty-sense-box">
-                  <p className="muted-sm">AI 语境助教当前已关闭，可在「设置 → AI 模型」中重新开启。</p>
+                  <p className="muted-sm">AI 语境助教当前已关闭，且该词条暂无离线预置解析，可在「设置 → AI 模型」中开启。</p>
                   <button type="button" className="btn btn-primary" onClick={onOpenSettings}>
                     前往开启 AI 模型
                   </button>

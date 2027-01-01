@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   Film,
   Loader2,
   Pencil,
@@ -14,7 +16,8 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import type { AppSettings, VideoDataset, VideoMeta } from '../types'
+import type { AppSettings, EchoLabOfflinePack, VideoDataset, VideoMeta } from '../types'
+import { importOfflineCoursePack } from '../utils/aiBundleClient'
 import { extractYouTubeId } from '../utils/dictionary'
 import { buildCustomDataset, formatSliceDurationLabel } from '../utils/transcriptParser'
 
@@ -76,6 +79,8 @@ export function LibraryModal({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteErr, setDeleteErr] = useState<string | null>(null)
+  const [packMsg, setPackMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [packImporting, setPackImporting] = useState(false)
 
   // One-input automatic import
   const [urlInput, setUrlInput] = useState('')
@@ -232,6 +237,32 @@ export function LibraryModal({
     }
   }
 
+  async function handleImportOfflinePackFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setPackImporting(true)
+    setPackMsg(null)
+    try {
+      const raw = await file.text()
+      const parsed = JSON.parse(raw) as EchoLabOfflinePack
+      const res = await importOfflineCoursePack(parsed)
+      if (!res.ok || !res.meta || !res.dataset) {
+        setPackMsg({ ok: false, text: res.error || '导入离线学习包失败' })
+        return
+      }
+      onAutoImportedVideo(res.meta, res.dataset)
+      setPackMsg({
+        ok: true,
+        text: `已导入离线学习包「${res.meta.title}」（含 ${res.meta.aiBundles?.length ?? 0} 套预置 AI 解析），无需网络或模型即可直接学习。`,
+      })
+    } catch {
+      setPackMsg({ ok: false, text: '文件不是合法的 .echolab-pack.json 离线学习包。' })
+    } finally {
+      setPackImporting(false)
+    }
+  }
+
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
@@ -296,6 +327,18 @@ export function LibraryModal({
             >
               全部视频 ({videos.length})
             </button>
+            <label
+              className="btn btn-ghost"
+              title="导入 .echolab-pack.json 离线学习包（含字幕与预置 AI 解析，无模型也可直接用）"
+            >
+              {packImporting ? <Loader2 size={14} className="spin" /> : <Upload size={14} />} 导入离线包
+              <input
+                type="file"
+                accept=".json,.echolab-pack.json"
+                onChange={(e) => void handleImportOfflinePackFile(e)}
+                hidden
+              />
+            </label>
             <button
               className={mode === 'import' ? 'btn btn-primary' : 'btn btn-ghost'}
               onClick={() => setMode('import')}
@@ -310,6 +353,14 @@ export function LibraryModal({
 
         {mode === 'browse' ? (
           <div className="modal-body">
+            {packMsg && (
+              <div
+                className={packMsg.ok ? 'toast-ok' : 'error-banner'}
+                style={{ marginBottom: 10 }}
+              >
+                {packMsg.text}
+              </div>
+            )}
             <div className="lib-search-bar">
               <Search size={16} />
               <input
@@ -472,6 +523,17 @@ export function LibraryModal({
                             <div className="lib-card-top">
                               <span className="lib-title">{v.title}</span>
                               <div className="wb-card-actions">
+                                {!v.isCustom && (
+                                  <a
+                                    className="icon-btn"
+                                    href={`/api/videos/${encodeURIComponent(v.id)}/export-pack`}
+                                    download={`${v.id}.echolab-pack.json`}
+                                    title="导出完整离线学习包（含字幕 + 所有已生成的模型 AI 解析，可供无 AI / 离线用户直接导入）"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <Download size={13} />
+                                  </a>
+                                )}
                                 <button
                                   type="button"
                                   className="icon-btn"
@@ -569,6 +631,16 @@ export function LibraryModal({
                                 </span>
                               ))}
                               <span className="tag-mini cat-idiom">习语 {v.expressionCount}</span>
+                              {v.aiBundles &&
+                                v.aiBundles.slice(0, 3).map((b) => (
+                                  <span
+                                    key={b.profileKey}
+                                    className="tag-mini ai-bundle-pill"
+                                    title={`已本地持久化：${b.model} (${b.languageMode}, ${Math.round(b.sliceSeconds / 60)}分钟切分) — ${b.slicesMined} 切分 / ${b.termsAnalyzed} 词精讲 / ${b.sentencesAnalyzed} 整句`}
+                                  >
+                                    <Bot size={10} /> {b.model} · {b.slicesMined}段/{b.termsAnalyzed}词
+                                  </span>
+                                ))}
                             </div>
                             <div className="lib-progress-row">
                               <div className="progress-track">
